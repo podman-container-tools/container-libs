@@ -9,13 +9,11 @@ import (
 
 	digest "github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/internal/imagedestination"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
-	"go.podman.io/image/v5/internal/tmpdir"
-	"go.podman.io/image/v5/oci/layout"
+	ocilayout "go.podman.io/image/v5/oci/layout"
 	"go.podman.io/image/v5/types"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
@@ -25,37 +23,52 @@ type ociArchiveImageDestination struct {
 	impl.Compat
 
 	ref          ociArchiveReference
+	writer       *Writer // Should be closed if closeWriter
+	closeWriter  bool
 	unpackedDest private.ImageDestination
-	tempDir      string
 }
 
-// newImageDestination returns an ImageDestination for writing to an existing directory.
+// newImageDestination returns an ImageDestination for writing to an OCI archive.
 func newImageDestination(ctx context.Context, sys *types.SystemContext, ref ociArchiveReference) (private.ImageDestination, error) {
-	tempDir, err := tmpdir.MkDirBigFileTemp(sys, "oci")
-	if err != nil {
-		return nil, fmt.Errorf("creating temp directory: %w", err)
+	if ref.sourceIndex != -1 {
+		return nil, fmt.Errorf("destination reference must not contain a manifest index @%d", ref.sourceIndex)
+	}
+	var (
+		writer      *Writer
+		closeWriter bool
+		err         error
+	)
+	if ref.archiveWriter != nil {
+		writer = ref.archiveWriter
+		closeWriter = false
+	} else {
+		writer, err = NewWriter(sys, ref.resolvedFile)
+		if err != nil {
+			return nil, err
+		}
+		closeWriter = true
 	}
 	succeeded := false
 	defer func() {
-		if !succeeded {
-			os.RemoveAll(tempDir)
+		if !succeeded && closeWriter {
+			writer.Close()
 		}
 	}()
 
-	unpackedRef, err := layout.NewReference(tempDir, ref.image)
+	layoutRef, err := ocilayout.NewReference(writer.tempDir, ref.image)
 	if err != nil {
 		return nil, err
 	}
-	unpackedDest, err := unpackedRef.NewImageDestination(ctx, sys)
+	dst, err := layoutRef.NewImageDestination(ctx, sys)
 	if err != nil {
 		return nil, err
 	}
-
 	succeeded = true
 	d := &ociArchiveImageDestination{
 		ref:          ref,
-		unpackedDest: imagedestination.FromPublic(unpackedDest),
-		tempDir:      tempDir,
+		writer:       writer,
+		closeWriter:  closeWriter,
+		unpackedDest: imagedestination.FromPublic(dst),
 	}
 	d.Compat = impl.AddCompat(d)
 	return d, nil
@@ -66,14 +79,20 @@ func (d *ociArchiveImageDestination) Reference() types.ImageReference {
 	return d.ref
 }
 
-// Close removes resources associated with an initialized ImageDestination, if any
-// Close deletes the temp directory of the oci-archive image
+// Close removes resources associated with an initialized ImageDestination, if any.
+// If the destination owns its own Writer, Close cleans up the staging directory.
 func (d *ociArchiveImageDestination) Close() error {
-	defer func() {
-		err := os.RemoveAll(d.tempDir)
-		logrus.Debugf("Error deleting temporary directory: %v", err)
-	}()
-	return d.unpackedDest.Close()
+	var retErr error
+	if err := d.unpackedDest.Close(); err != nil {
+		retErr = err
+	}
+	if d.closeWriter {
+		if err := d.writer.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+		d.closeWriter = false
+	}
+	return retErr
 }
 
 func (d *ociArchiveImageDestination) SupportedManifestMIMETypes() []string {
@@ -181,7 +200,16 @@ func (d *ociArchiveImageDestination) CommitWithOptions(ctx context.Context, opti
 		return fmt.Errorf("storing image %q: %w", d.ref.image, err)
 	}
 
-	return tarDirectory(d.tempDir, d.ref.resolvedFile, options.Timestamp)
+	d.writer.imageCommitted(options.Timestamp)
+	if d.closeWriter {
+		// In single-image destinations, finalize the archive here so write errors are
+		// returned from CommitWithOptions rather than potentially ignored in Close().
+		err := d.writer.Close()
+		d.closeWriter = false
+		return err
+	}
+
+	return nil
 }
 
 // tar converts the directory at src and saves it to dst

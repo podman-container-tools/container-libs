@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 
 	digest "github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -14,10 +12,8 @@ import (
 	"go.podman.io/image/v5/internal/imagesource/impl"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
-	"go.podman.io/image/v5/internal/tmpdir"
 	ocilayout "go.podman.io/image/v5/oci/layout"
 	"go.podman.io/image/v5/types"
-	"go.podman.io/storage/pkg/archive"
 )
 
 // ImageNotFoundError is used when the OCI structure, in principle, exists and seems valid enough,
@@ -46,62 +42,99 @@ func (e ArchiveFileNotFoundError) Error() string {
 type ociArchiveImageSource struct {
 	impl.Compat
 
-	ref             ociArchiveReference
-	unpackedSrc     private.ImageSource
-	unpackedArchive *unpackedArchive
+	ref                   ociArchiveReference
+	unpackedSrc           private.ImageSource
+	individualReaderOrNil *Reader
 }
 
-// newImageSource returns an ImageSource for reading from an existing directory.
-// newImageSource untars the file and saves it in a temp directory
+// newImageSource returns an ImageSource for reading from an OCI archive.
+// If ref is not bound to an existing Reader, it untars the archive into a
+// temporary directory owned by the returned source.
 func newImageSource(ctx context.Context, ref ociArchiveReference, options private.NewImageSourceOptions) (private.ImageSource, error) {
-	unpackedArchive, err := unpackArchive(options.Sys, ref)
+	var (
+		reader, individualReaderOrNil *Reader
+		err                           error
+	)
+	if ref.archiveReader != nil {
+		reader = ref.archiveReader
+		individualReaderOrNil = nil
+	} else {
+		reader, err = newReader(ctx, options.Sys, ref.file, ref.resolvedFile, ref)
+		if err != nil {
+			return nil, err
+		}
+		individualReaderOrNil = reader
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded && individualReaderOrNil != nil {
+			if closeErr := individualReaderOrNil.Close(); closeErr != nil {
+				logrus.Debugf("Error deleting temporary directory: %v", closeErr)
+			}
+		}
+	}()
+
+	layoutRef, err := reader.layoutReference(ref)
 	if err != nil {
-		return nil, fmt.Errorf("creating temp directory: %w", err)
+		return nil, err
 	}
 
-	unpackedSrc, err := unpackedArchive.ociRefExtracted.NewImageSourceWithOptions(ctx, options)
+	unpackedSrc, err := layoutRef.NewImageSourceWithOptions(ctx, options)
 	if err != nil {
 		if _, ok := errors.AsType[ocilayout.ImageNotFoundError](err); ok {
 			err = ImageNotFoundError{ref: ref}
 		}
-		if err := unpackedArchive.Close(); err != nil {
-			return nil, fmt.Errorf("deleting temp directory %q: %w", unpackedArchive.tempDirectory, err)
-		}
 		return nil, err
 	}
+
+	succeeded = true
 	s := &ociArchiveImageSource{
-		ref:             ref,
-		unpackedSrc:     unpackedSrc,
-		unpackedArchive: unpackedArchive,
+		ref:                   ref,
+		unpackedSrc:           unpackedSrc,
+		individualReaderOrNil: individualReaderOrNil,
 	}
 	s.Compat = impl.AddCompat(s)
 	return s, nil
 }
 
-// LoadManifestDescriptor loads the manifest
+// LoadManifestDescriptor loads the manifest descriptor for imgRef.
 //
 // Deprecated: use LoadManifestDescriptorWithContext instead
 func LoadManifestDescriptor(imgRef types.ImageReference) (imgspecv1.Descriptor, error) {
 	return LoadManifestDescriptorWithContext(nil, imgRef)
 }
 
-// LoadManifestDescriptorWithContext loads the manifest
+// LoadManifestDescriptorWithContext loads the manifest descriptor for imgRef.
 func LoadManifestDescriptorWithContext(sys *types.SystemContext, imgRef types.ImageReference) (imgspecv1.Descriptor, error) {
 	ociArchRef, ok := imgRef.(ociArchiveReference)
 	if !ok {
 		return imgspecv1.Descriptor{}, errors.New("error typecasting, need type ociArchiveReference")
 	}
-	unpacked, err := unpackArchive(sys, ociArchRef)
-	if err != nil {
-		return imgspecv1.Descriptor{}, fmt.Errorf("creating temp directory: %w", err)
-	}
-	defer func() {
-		err := unpacked.Close()
-		logrus.Debugf("Error deleting temporary directory: %v", err)
-	}()
 
-	descriptor, err := ocilayout.LoadManifestDescriptor(unpacked.ociRefExtracted)
+	reader := ociArchRef.archiveReader
+	if reader == nil {
+		var err error
+		reader, err = newReader(context.Background(), sys, ociArchRef.file, ociArchRef.resolvedFile, ociArchRef)
+		if err != nil {
+			return imgspecv1.Descriptor{}, err
+		}
+		defer func() {
+			if err := reader.Close(); err != nil {
+				logrus.Debugf("Error deleting temporary directory: %v", err)
+			}
+		}()
+	}
+
+	layoutRef, err := reader.layoutReference(ociArchRef)
 	if err != nil {
+		return imgspecv1.Descriptor{}, fmt.Errorf("creating oci reference: %w", err)
+	}
+
+	descriptor, err := ocilayout.LoadManifestDescriptor(layoutRef)
+	if err != nil {
+		if _, ok := errors.AsType[ocilayout.ImageNotFoundError](err); ok {
+			err = ImageNotFoundError{ref: ociArchRef}
+		}
 		return imgspecv1.Descriptor{}, fmt.Errorf("loading index: %w", err)
 	}
 	return descriptor, nil
@@ -113,13 +146,18 @@ func (s *ociArchiveImageSource) Reference() types.ImageReference {
 }
 
 // Close removes resources associated with an initialized ImageSource, if any.
-// Close deletes the temporary directory at dst
+// If the source owns its own Reader, Close deletes the temporary directory.
 func (s *ociArchiveImageSource) Close() error {
-	defer func() {
-		err := s.unpackedArchive.Close()
-		logrus.Debugf("error deleting tmp dir: %v", err)
-	}()
-	return s.unpackedSrc.Close()
+	var retErr error
+	if err := s.unpackedSrc.Close(); err != nil {
+		retErr = err
+	}
+	if s.individualReaderOrNil != nil {
+		if err := s.individualReaderOrNil.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}
+	return retErr
 }
 
 // GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
@@ -176,81 +214,4 @@ func (s *ociArchiveImageSource) GetSignaturesWithFormat(ctx context.Context, ins
 // WARNING: The list may contain duplicates, and they are semantically relevant.
 func (s *ociArchiveImageSource) LayerInfosForCopy(ctx context.Context, instanceDigest *digest.Digest) ([]types.BlobInfo, error) {
 	return s.unpackedSrc.LayerInfosForCopy(ctx, instanceDigest)
-}
-
-// unpackedArchive owns a temporary directory with extracted contents of an archive
-type unpackedArchive struct {
-	tempDirectory   string // May contain escaping symlinks, so it SHOULD NOT be used for direct filesystem accesses. Use root instead.
-	root            *os.Root
-	ociRefExtracted private.ImageReference
-}
-
-// Close deletes the temporary directory and releases other state.
-func (t *unpackedArchive) Close() (retErr error) {
-	if err := t.root.Close(); err != nil {
-		defer func() {
-			if retErr == nil {
-				retErr = err
-			}
-		}()
-	}
-	return os.RemoveAll(t.tempDirectory)
-}
-
-// unpackArchive sets up a temporary directory with extracted contents of the archive containing ref.
-// The caller must call unpackedArchive.Close() to delete the temporary directory and release state.
-func unpackArchive(sys *types.SystemContext, ref ociArchiveReference) (*unpackedArchive, error) {
-	src := ref.resolvedFile
-	arch, err := os.Open(src)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ArchiveFileNotFoundError{ref: ref, path: src}
-		} else {
-			return nil, err
-		}
-	}
-	defer arch.Close()
-
-	tempDir, err := tmpdir.MkDirBigFileTemp(sys, "oci")
-	if err != nil {
-		return nil, fmt.Errorf("creating temp directory: %w", err)
-	}
-	succeeded := false
-	defer func() {
-		if !succeeded {
-			os.RemoveAll(tempDir)
-		}
-	}()
-
-	root, err := os.OpenRoot(tempDir)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if !succeeded {
-			root.Close()
-		}
-	}()
-
-	reader := ocilayout.NewReaderWithRoot(root)
-	ociRef_, err := reader.NewReference(tempDir, ref.image)
-	if err != nil {
-		return nil, fmt.Errorf("creating oci reference: %w", err)
-	}
-	ociRef, ok := ociRef_.(private.ImageReference)
-	if !ok {
-		return nil, errors.New("internal error: oci/layout does not implement private.ImageReference")
-	}
-
-	// TODO: This can take quite some time, and should ideally be cancellable using a context.Context.
-	if err := archive.NewDefaultArchiver().Untar(arch, tempDir, &archive.TarOptions{NoLchown: true}); err != nil {
-		return nil, fmt.Errorf("untarring file %q: %w", tempDir, err)
-	}
-
-	succeeded = true
-	return &unpackedArchive{
-		tempDirectory:   tempDir,
-		root:            root,
-		ociRefExtracted: ociRef,
-	}, nil
 }

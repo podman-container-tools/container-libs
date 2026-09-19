@@ -43,7 +43,12 @@ func TestPull(t *testing.T) {
 		{"oci-archive:testdata/oci-name-only.tar.gz", false, 1, []string{"localhost/pretty-empty:latest"}},
 		{"oci-archive:testdata/oci-non-docker-name.tar.gz", true, 0, nil},
 		{"oci-archive:testdata/oci-registry-name.tar.gz", false, 1, []string{"example.com/empty:latest"}},
+		{"oci-archive:testdata/oci-two-images.tar.xz", true, 0, nil}, // LOAD must be used here
+		{"oci-archive:testdata/oci-two-images.tar.xz:example.com/empty:latest", false, 1, []string{"example.com/empty:latest"}},
+		{"oci-archive:testdata/oci-two-images.tar.xz:@1", false, 1, []string{"example.com/empty/but:different"}},
+		{"oci-archive:testdata/oci-two-images.tar.xz:nonexistent:latest", true, 0, nil},
 		{"oci-archive:testdata/oci-unnamed.tar.gz", false, 1, []string{"5c8aca8137ac47e84c69ae93ce650ce967917cc001ba7aad5494073fac75b8b6"}},
+		{"oci-archive:testdata/buildkit-oci.tar", false, 1, []string{"github.com/buildkit/archive:oci"}},
 
 		// REGISTRY
 		{"alpine", false, 1, []string{"docker.io/library/alpine:latest"}},
