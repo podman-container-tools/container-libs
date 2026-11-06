@@ -522,6 +522,10 @@ type Store interface {
 	// Image returns a specific image.
 	Image(id string) (*Image, error)
 
+	// ImageByMatchingDigest returns the image whose MatchingDigest field
+	// equals the specified digest, across all image stores.
+	ImageByMatchingDigest(d digest.Digest) (*Image, error)
+
 	// ImagesByTopLayer returns a list of images which reference the specified
 	// layer as their top layer.  They will have different IDs and names
 	// and may have different metadata, big data items, and flags.
@@ -727,6 +731,11 @@ type ImageOptions struct {
 	// possibly a manually-specified value, that we can use to locate the
 	// image.  If Digest is set, its value is also in this list.
 	Digests []digest.Digest
+	// MatchingDigest, if not empty, is a deterministic value identifying the
+	// image by its contents, used to decide whether a newly-added image is
+	// "the same" as an existing one.  Creating an image whose MatchingDigest
+	// equals that of an existing image fails with ErrDuplicateID.
+	MatchingDigest digest.Digest
 	// Metadata is caller-specified metadata associated with the layer.
 	Metadata string
 	// BigData is a set of items which should be stored with the image.
@@ -1765,45 +1774,69 @@ func (s *store) CreateImage(id string, names []string, layer, metadata string, i
 		var options ImageOptions
 		var namesToAddAfterCreating []string
 
-		// Check if the ID refers to an image in a read-only store -- we want
-		// to allow images in read-only stores to have their names changed, so
-		// if we find one, merge the new values in with what we know about the
-		// image that's already there.
-		if id != "" {
+		// Check if the explicitly requested ID, or the MatchingDigest, refers
+		// to an image in a read-only store -- we want to allow images in
+		// read-only stores to have their names changed, so if we find one,
+		// merge the new values in with what we know about the image that's
+		// already there.
+		var pulledUpImage *Image
+		var pulledUpStore roImageStore
+		if id != "" || (iOptions != nil && iOptions.MatchingDigest != "") {
 			for _, is := range s.roImageStores {
 				store := is
 				if err := store.startReading(); err != nil {
 					return nil, err
 				}
 				defer store.stopReading()
-				if i, err := store.Get(id); err == nil {
-					// set information about this image in "options"
-					options = ImageOptions{
-						Metadata:     i.Metadata,
-						CreationDate: i.Created,
-						Digest:       i.Digest,
-						Digests:      copySlicePreferringNil(i.Digests),
-						NamesHistory: copySlicePreferringNil(i.NamesHistory),
+				var i *Image
+				var lookupErr error
+				if id != "" {
+					i, lookupErr = store.Get(id)
+				} else {
+					i, lookupErr = store.imageByMatchingDigest(iOptions.MatchingDigest)
+					if lookupErr != nil {
+						// Images created by older versions have no MatchingDigest
+						// and store the matching digest value as their ID.
+						i, lookupErr = store.Get(iOptions.MatchingDigest.Encoded())
 					}
-					for _, key := range i.BigDataNames {
-						data, err := store.BigData(id, key)
-						if err != nil {
-							return nil, err
-						}
-						dataDigest, err := store.BigDataDigest(id, key)
-						if err != nil {
-							return nil, err
-						}
-						options.BigData = append(options.BigData, ImageBigDataOption{
-							Key:    key,
-							Data:   data,
-							Digest: dataDigest,
-						})
+				}
+				if lookupErr == nil {
+					pulledUpImage, pulledUpStore = i, store
+					if id == "" {
+						// Copy up under the image's existing ID, so the
+						// writable record supersedes the read-only one.
+						id = i.ID
 					}
-					namesToAddAfterCreating = dedupeStrings(slices.Concat(i.Names, names))
 					break
 				}
 			}
+		}
+		if pulledUpImage != nil {
+			// set information about this image in "options"
+			options = ImageOptions{
+				Metadata:       pulledUpImage.Metadata,
+				CreationDate:   pulledUpImage.Created,
+				Digest:         pulledUpImage.Digest,
+				Digests:        copySlicePreferringNil(pulledUpImage.Digests),
+				MatchingDigest: pulledUpImage.MatchingDigest,
+				NamesHistory:   copySlicePreferringNil(pulledUpImage.NamesHistory),
+			}
+			for _, key := range pulledUpImage.BigDataNames {
+				data, err := pulledUpStore.BigData(pulledUpImage.ID, key)
+				if err != nil {
+					return nil, err
+				}
+				dataDigest, err := pulledUpStore.BigDataDigest(pulledUpImage.ID, key)
+				if err != nil {
+					return nil, err
+				}
+				options.BigData = append(options.BigData, ImageBigDataOption{
+					Key:    key,
+					Data:   data,
+					Digest: dataDigest,
+				})
+			}
+			namesToAddAfterCreating = dedupeStrings(slices.Concat(pulledUpImage.Names, names))
 		}
 
 		// merge any passed-in options into "options" as best we can
@@ -1815,6 +1848,9 @@ func (s *store) CreateImage(id string, names []string, layer, metadata string, i
 				options.Digest = iOptions.Digest
 			}
 			options.Digests = append(options.Digests, iOptions.Digests...)
+			if iOptions.MatchingDigest != "" {
+				options.MatchingDigest = iOptions.MatchingDigest
+			}
 			if iOptions.Metadata != "" {
 				options.Metadata = iOptions.Metadata
 			}
@@ -2612,12 +2648,13 @@ func (s *store) updateNames(id string, names []string, op updateNameOperation) e
 		if i, err := store.Get(id); err == nil {
 			// "pull up" the image so that we can change its names list
 			options := ImageOptions{
-				CreationDate: i.Created,
-				Digest:       i.Digest,
-				Digests:      copySlicePreferringNil(i.Digests),
-				Metadata:     i.Metadata,
-				NamesHistory: copySlicePreferringNil(i.NamesHistory),
-				Flags:        copyMapPreferringNil(i.Flags),
+				CreationDate:   i.Created,
+				Digest:         i.Digest,
+				Digests:        copySlicePreferringNil(i.Digests),
+				MatchingDigest: i.MatchingDigest,
+				Metadata:       i.Metadata,
+				NamesHistory:   copySlicePreferringNil(i.NamesHistory),
+				Flags:          copyMapPreferringNil(i.Flags),
 			}
 			for _, key := range i.BigDataNames {
 				data, err := store.BigData(id, key)
@@ -3704,6 +3741,19 @@ func (s *store) Image(id string) (*Image, error) {
 		return res, err
 	}
 	return nil, fmt.Errorf("locating image with ID %q: %w", id, ErrImageUnknown)
+}
+
+func (s *store) ImageByMatchingDigest(d digest.Digest) (*Image, error) {
+	if res, done, err := readAllImageStores(s, func(store roImageStore) (*Image, bool, error) {
+		image, err := store.imageByMatchingDigest(d)
+		if err == nil {
+			return image, true, nil
+		}
+		return nil, false, nil
+	}); done {
+		return res, err
+	}
+	return nil, fmt.Errorf("locating image with matching digest %q: %w", d, ErrImageUnknown)
 }
 
 func (s *store) ImagesByTopLayer(id string) ([]*Image, error) {

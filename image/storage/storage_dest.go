@@ -1589,7 +1589,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	oldNames := []string{}
 	img, err := s.imageRef.transport.store.CreateImage(intendedID, nil, lastLayer, "", imgOptions)
 	if err != nil {
-		if !errors.Is(err, storage.ErrDuplicateID) {
+		if !errors.Is(err, storage.ErrDuplicateID) && !errors.Is(err, storage.ErrDuplicateMatchingDigest) {
 			logrus.Debugf("error creating image: %q", err)
 			return fmt.Errorf("creating image %q: %w", intendedID, err)
 		}
