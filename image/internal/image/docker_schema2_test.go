@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
@@ -736,4 +738,47 @@ func TestManifestSchema2CanChangeLayerCompression(t *testing.T) {
 		// Some projects like to use squashfs and other unspecified formats for layers; don’t touch those.
 		assert.False(t, m.CanChangeLayerCompression("a completely unknown and quite possibly invalid MIME type"))
 	}
+}
+
+func TestConvertToManifestOCIPreservesHealthcheck(t *testing.T) {
+	configBlob := []byte(`{
+        "architecture": "amd64",
+        "os": "linux",
+        "config": {
+            "Cmd": ["my-command"],
+            "Healthcheck": {
+                "Test": ["CMD-SHELL", "curl -f http://localhost/health"],
+                "Interval": 30000000000,
+                "Timeout": 5000000000,
+                "StartPeriod": 10000000000,
+                "StartInterval": 2000000000,
+                "Retries": 3
+            }
+        },
+        "rootfs": {
+            "type": "layers",
+            "diff_ids": []
+        }
+    }`)
+
+	m := manifestSchema2FromComponentsLikeFixture(configBlob).(*manifestSchema2)
+
+	converted, err := m.convertToManifestOCI1(context.Background(), nil)
+	require.NoError(t, err)
+
+	convertedConfig, err := converted.ConfigBlob(context.Background())
+	require.NoError(t, err)
+
+	var got dockerspec.DockerOCIImage
+	require.NoError(t, json.Unmarshal(convertedConfig, &got))
+
+	require.NotNil(t, got.Config.Healthcheck)
+	require.Equal(t, &dockerspec.HealthcheckConfig{
+		Test:          []string{"CMD-SHELL", "curl -f http://localhost/health"},
+		Interval:      30 * time.Second,
+		Timeout:       5 * time.Second,
+		StartPeriod:   10 * time.Second,
+		StartInterval: 2 * time.Second,
+		Retries:       3,
+	}, got.Config.Healthcheck)
 }

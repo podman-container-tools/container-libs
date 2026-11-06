@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
@@ -889,4 +890,108 @@ func TestManifestOCI1CanChangeLayerCompression(t *testing.T) {
 
 	artifact := manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1-artifact.json")
 	assert.False(t, artifact.CanChangeLayerCompression(imgspecv1.MediaTypeImageLayerGzip))
+}
+
+func manifestOCI1WithHealthcheck(t *testing.T) (genericManifest, *oci1ImageSource, *dockerspec.HealthcheckConfig) {
+	t.Helper()
+
+	configBlob := []byte(`{
+		"architecture": "amd64",
+		"os": "linux",
+		"config": {
+			"Cmd": ["my-command"],
+			"Healthcheck": {
+				"Test": ["CMD-SHELL", "curl -f http://localhost/health"],
+				"Interval": 30000000000,
+				"Timeout": 5000000000,
+				"StartPeriod": 10000000000,
+				"StartInterval": 2000000000,
+				"Retries": 3
+			}
+		},
+		"rootfs": {
+			"type": "layers",
+			"diff_ids": [
+				"sha256:0000000000000000000000000000000000000000000000000000000000000000"
+			]
+		},
+		"history": [
+			{
+				"created": "2026-11-06T06:12:51Z",
+				"created_by": "test"
+			}
+		]
+	}`)
+
+	expected := &dockerspec.HealthcheckConfig{
+		Test:          []string{"CMD-SHELL", "curl -f http://localhost/health"},
+		Interval:      30 * time.Second,
+		Timeout:       5 * time.Second,
+		StartPeriod:   10 * time.Second,
+		StartInterval: 2 * time.Second,
+		Retries:       3,
+	}
+
+	configDigest := digest.FromBytes(configBlob)
+
+	ref, err := reference.ParseNormalizedNamed("example.com/test:latest")
+	require.NoError(t, err)
+
+	src := &oci1ImageSource{
+		configBlobImageSource: configBlobImageSource{
+			expectedDigest: configDigest,
+			f: func() (io.ReadCloser, int64, error) {
+				return io.NopCloser(bytes.NewReader(configBlob)), int64(len(configBlob)), nil
+			},
+		},
+		ref: ref,
+	}
+
+	original := manifestOCI1FromComponents(imgspecv1.Descriptor{
+		MediaType: imgspecv1.MediaTypeImageConfig,
+		Size:      int64(len(configBlob)),
+		Digest:    configDigest,
+	}, src, nil, layerDescriptorsLikeFixture[:1])
+
+	return original, src, expected
+}
+
+func TestConvertToManifestSchema1PreservesHealthcheck(t *testing.T) {
+	original, src, expected := manifestOCI1WithHealthcheck(t)
+
+	converted, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
+		InformationOnly: types.ManifestUpdateInformation{
+			Destination: &memoryImageDest{ref: src.ref},
+		},
+	})
+	require.NoError(t, err)
+
+	manifestBlob, mt, err := converted.Manifest(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+
+	var schema1 manifest.Schema1
+	require.NoError(t, json.Unmarshal(manifestBlob, &schema1))
+	require.Len(t, schema1.History, 1)
+
+	var config dockerspec.DockerOCIImage
+	require.NoError(t, json.Unmarshal([]byte(schema1.History[0].V1Compatibility), &config))
+	require.Equal(t, expected, config.Config.Healthcheck)
+}
+
+func TestConvertToManifestSchema2PreservesHealthcheck(t *testing.T) {
+	original, _, expected := manifestOCI1WithHealthcheck(t)
+
+	converted, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
+	})
+	require.NoError(t, err)
+
+	configBlob, err := converted.ConfigBlob(context.Background())
+	require.NoError(t, err)
+
+	var config dockerspec.DockerOCIImage
+	require.NoError(t, json.Unmarshal(configBlob, &config))
+	require.Equal(t, expected, config.Config.Healthcheck)
 }
