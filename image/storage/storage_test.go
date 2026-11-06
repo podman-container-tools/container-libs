@@ -589,6 +589,44 @@ func TestDuplicateName(t *testing.T) {
 	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Gzip)}, nil)
 }
 
+func TestImageMatching(t *testing.T) {
+	ensureTestCanCreateImages(t)
+
+	st := newStore(t)
+	cache := memory.New()
+
+	ref, err := Transport.ParseReference("test")
+	require.NoError(t, err)
+
+	// Committing content which is already present must reuse the existing image,
+	// even though its ID is not derived from the content any more.
+	layer := makeLayer(t, archive.Gzip)
+	config := configForLayers(t, []testBlob{layer})
+	createImage(t, ref, cache, []testBlob{layer}, &config)
+	images, err := st.Images()
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	firstID := images[0].ID
+	assert.Equal(t, config.uncompressedDigest, images[0].MatchingDigest)
+	assert.NotEqual(t, config.uncompressedDigest.Encoded(), firstID, "image ID should not be derived from the image contents")
+
+	// Re-committing, including under a different name, reuses the same image.
+	createImage(t, ref, cache, []testBlob{layer}, &config)
+	otherRef, err := Transport.ParseReference("other")
+	require.NoError(t, err)
+	createImage(t, otherRef, cache, []testBlob{layer}, &config)
+	images, err = st.Images()
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	assert.Equal(t, firstID, images[0].ID)
+
+	// Content which differs must still create a new image.
+	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Gzip)}, nil)
+	images, err = st.Images()
+	require.NoError(t, err)
+	assert.Len(t, images, 2)
+}
+
 func TestDuplicateID(t *testing.T) {
 	ensureTestCanCreateImages(t)
 
@@ -607,6 +645,36 @@ func TestDuplicateID(t *testing.T) {
 	assert.ErrorIs(t, err, storage.ErrDuplicateID)
 	err = dest.Close()
 	require.NoError(t, err)
+}
+
+func TestExplicitID(t *testing.T) {
+	ensureTestCanCreateImages(t)
+
+	st := newStore(t)
+	cache := memory.New()
+
+	const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	ref, err := Transport.ParseReference("@" + id)
+	require.NoError(t, err)
+
+	layer := makeLayer(t, archive.Gzip)
+	config := configForLayers(t, []testBlob{layer})
+	createImage(t, ref, cache, []testBlob{layer}, &config)
+
+	// An explicitly requested ID is honored as-is, and disables content-based
+	// deduplication, so that "the same" content may be stored under several IDs.
+	images, err := st.Images()
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	assert.Equal(t, id, images[0].ID)
+	assert.Empty(t, images[0].MatchingDigest)
+
+	otherRef, err := Transport.ParseReference("@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	require.NoError(t, err)
+	createImage(t, otherRef, cache, []testBlob{layer}, &config)
+	images, err = st.Images()
+	require.NoError(t, err)
+	assert.Len(t, images, 2)
 }
 
 func TestDuplicateNameID(t *testing.T) {
