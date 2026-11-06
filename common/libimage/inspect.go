@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/opencontainers/go-digest"
 	ociv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
@@ -174,9 +175,42 @@ func (i *Image) Inspect(ctx context.Context, options *InspectOptions) (*ImageDat
 		if err := json.Unmarshal(manifestRaw, &ociManifest); err != nil {
 			return nil, err
 		}
+
 		data.Annotations = ociManifest.Annotations
+
 		if len(ociImage.History) > 0 {
 			data.Comment = ociImage.History[0].Comment
+		}
+
+		rawConfig, err := i.rawConfigBlob(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		// Retain the HEALTHCHECK because we choose to support it as an
+		// extension to the OCI format.
+
+		// NOTE: We're unmarshalling the config again here because we need to
+		// extract the extensions. The ociImage variable above is cached,
+		// so it might be worthwhile to cache the extended image
+		// instead/as well and to reconstruct the pure OCI version, e.g.:
+		// 		ociImage := ociImageExt.Image
+		// 		ociImage.Config = ociImageExt.Config.ImageConfig
+
+		var ociImageExt dockerspec.DockerOCIImage
+		if err := json.Unmarshal(rawConfig, &ociImageExt); err != nil {
+			return nil, err
+		}
+
+		if hc := ociImageExt.Config.Healthcheck; hc != nil {
+			data.HealthCheck = &manifest.Schema2HealthConfig{
+				Test:          hc.Test,
+				Interval:      hc.Interval,
+				Timeout:       hc.Timeout,
+				StartPeriod:   hc.StartPeriod,
+				StartInterval: hc.StartInterval,
+				Retries:       hc.Retries,
+			}
 		}
 
 	// Docker image

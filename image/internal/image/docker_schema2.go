@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
@@ -226,12 +227,23 @@ func oci1DescriptorFromSchema2Descriptor(d manifest.Schema2Descriptor) imgspecv1
 // It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema2 object.
 func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
-	configOCI, err := m.OCIConfig(ctx)
+	configBlob, err := m.ConfigBlob(ctx)
 	if err != nil {
 		return nil, err
 	}
-	configOCIBytes, err := json.Marshal(configOCI)
-	if err != nil {
+
+	// We support the Healthcheck extension to OCI; retain it.
+	var dockerOCIImage dockerspec.DockerOCIImage
+	if err := json.Unmarshal(configBlob, &dockerOCIImage); err != nil {
+		return nil, err
+	}
+
+	// Other extensions are not explicitly supported and so mustn't be retained.
+	dockerOCIImage.Config.OnBuild = nil
+	dockerOCIImage.Config.Shell = nil
+
+	var configOCIBytes []byte
+	if configOCIBytes, err = json.Marshal(&dockerOCIImage); err != nil {
 		return nil, err
 	}
 
