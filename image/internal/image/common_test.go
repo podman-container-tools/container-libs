@@ -1,6 +1,7 @@
 package image
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,9 +10,50 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.podman.io/image/v5/manifest"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
 	"go.podman.io/image/v5/types"
 )
+
+func TestCommonImageEditedImage(t *testing.T) {
+	// A minimal test, most testing happens for the individual format’s editedImage methods.
+	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
+	original := commonImage{manifestOCI1FromFixture(t, originalSrc, "oci1.json")}
+
+	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
+	res, err := original.EditedImage(context.Background(), types.ManifestUpdateOptions{
+		LayerInfos: layerInfos,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, layerInfos, res.LayerInfos())
+}
+
+func TestCommonImageUpdatedImageNeedsLayerDiffIDs(t *testing.T) {
+	// A minimal test, most testing happens for the individual format’s EditedImageNeedsLayerDiffIDs methods.
+	m := commonImage{manifestSchema1FromComponentsLikeFixture(t)}
+	for mt, expected := range map[string]bool{
+		manifest.DockerV2Schema1SignedMediaType: false,
+		manifest.DockerV2Schema2MediaType:       true,
+	} {
+		needsDiffIDs := m.UpdatedImageNeedsLayerDiffIDs(types.ManifestUpdateOptions{
+			ManifestMIMEType: mt,
+		})
+		assert.Equal(t, expected, needsDiffIDs, mt)
+	}
+}
+
+func TestCommonImageUpdatedImage(t *testing.T) {
+	// A minimal test, most testing happens for the individual format’s editedImage methods.
+	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
+	original := commonImage{manifestOCI1FromFixture(t, originalSrc, "oci1.json")}
+
+	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
+	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		LayerInfos: layerInfos,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, layerInfos, res.LayerInfos())
+}
 
 // assertJSONEqualsFixture tests that jsonBytes is structurally equal to fixture,
 // possibly ignoring ignoreFields
