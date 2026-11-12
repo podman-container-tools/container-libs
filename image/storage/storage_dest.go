@@ -1335,7 +1335,18 @@ func newUncommittedImageSource(d *storageImageDestination) *uncommittedImageSour
 }
 
 func (u *uncommittedImageSource) Reference() types.ImageReference {
-	return u.d.Reference()
+	return uncommittedImageSourceReference{u.d.Reference()}
+}
+
+// uncommittedImageSourceReference hides the destination's Docker reference:
+// the uncommitted image source has no trusted external reference to validate
+// manifests against.
+type uncommittedImageSourceReference struct {
+	types.ImageReference
+}
+
+func (r uncommittedImageSourceReference) DockerReference() reference.Named {
+	return nil
 }
 
 func (u *uncommittedImageSource) Close() error {
