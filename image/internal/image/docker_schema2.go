@@ -33,6 +33,11 @@ var GzippedEmptyLayer = []byte{
 
 // GzippedEmptyLayerDigest is a digest of GzippedEmptyLayer
 //
+// Warning: Users should be ready to handle digests using any algorithm.
+// This was originally frequently used in schema1 images, so it was worth
+// optimizing for this specific value, but there is little reason
+// to match / use _only_ this value nowadays.
+//
 // This is publicly visible as c/image/image.GzippedEmptyLayerDigest.
 const GzippedEmptyLayerDigest = digest.Digest("sha256:a3ed95caeb02ffe68cdd9fd84406680ae93d633cb16422d00e8a7c22955b46d4")
 
