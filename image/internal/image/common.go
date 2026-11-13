@@ -21,7 +21,7 @@ type commonImage struct {
 // or more edits.LayerInfos items, though retrying with a different
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
-func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, info types.ManifestUpdateInformation) (types.Image, error) {
+func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error) {
 	return i.genericManifest.editedImage(ctx, edits, info)
 }
 
@@ -44,7 +44,12 @@ func (i *commonImage) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdate
 func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error) {
 	return i.genericManifest.editedImage(ctx,
 		editedImageEditsFromManifestUpdateOptions(&options),
-		options.InformationOnly)
+		EditedImageInfo{
+			Destination: options.InformationOnly.Destination,
+
+			LayerInfos:   options.InformationOnly.LayerInfos,
+			LayerDiffIDs: options.InformationOnly.LayerDiffIDs,
+		})
 }
 
 // editedImageEditsFromManifestUpdateOptions returns EditedImageEdits corresponding to types.ManifestUpdateOptions.

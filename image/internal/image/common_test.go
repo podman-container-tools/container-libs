@@ -26,7 +26,7 @@ func TestCommonImageEditedImage(t *testing.T) {
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
 	res, err := original.EditedImage(context.Background(), EditedImageEdits{
 		LayerInfos: layerInfos,
-	}, types.ManifestUpdateInformation{})
+	}, EditedImageInfo{})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
 }

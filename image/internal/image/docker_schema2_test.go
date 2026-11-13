@@ -459,7 +459,7 @@ func modifiedLayerInfos(t *testing.T, input []types.BlobInfo) ([]types.BlobInfo,
 func TestManifestSchema2EditedImage(t *testing.T) {
 	originalSrc := newSchema2ImageSource(t, "httpd:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
@@ -494,7 +494,7 @@ func TestManifestSchema2EditedImage(t *testing.T) {
 	} {
 		_, err = original.editedImage(context.Background(), EditedImageEdits{
 			ManifestMIMEType: mime,
-		}, types.ManifestUpdateInformation{
+		}, EditedImageInfo{
 			Destination: &memoryImageDest{ref: originalSrc.ref},
 		})
 		assert.NoError(t, err, mime)
@@ -519,7 +519,7 @@ func TestManifestSchema2EditedImage(t *testing.T) {
 }
 
 func TestConvertToManifestOCI(t *testing.T) {
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
@@ -583,7 +583,7 @@ func TestConvertToManifestOCIAllMediaTypes(t *testing.T) {
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2-all-media-types.json", false)
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
-	}, types.ManifestUpdateInformation{})
+	}, EditedImageInfo{})
 	require.NoError(t, err)
 	convertedJSON, mt, err := res.Manifest(context.Background())
 	require.NoError(t, err)
@@ -604,7 +604,7 @@ func TestConvertToManifestSchema1(t *testing.T) {
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
 	memoryDest := &memoryImageDest{ref: originalSrc.ref}
-	memoryDestInfo := types.ManifestUpdateInformation{
+	memoryDestInfo := EditedImageInfo{
 		Destination: memoryDest,
 	}
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
@@ -667,7 +667,7 @@ func TestConvertToManifestSchema1(t *testing.T) {
 }
 
 func TestConvertSchema2ToManifestOCIWithAnnotations(t *testing.T) {
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	// Test when converting an image from schema 2 (which doesn't support certain fields like
 	// URLs, annotations, etc.) to an OCI image (which supports those fields),

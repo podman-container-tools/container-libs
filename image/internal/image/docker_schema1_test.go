@@ -59,7 +59,7 @@ var schema1FixtureLayerDiffIDs = []digest.Digest{
 	"sha256:9bd63850e406167b4751f5050f6dc0ebd789bb5ef5e5c6c31ed062bda8c063e8",
 }
 
-var schema1FixtureInfo = types.ManifestUpdateInformation{
+var schema1FixtureInfo = EditedImageInfo{
 	LayerInfos:   schema1FixtureLayerInfos,
 	LayerDiffIDs: schema1FixtureLayerDiffIDs,
 }
@@ -380,7 +380,7 @@ func TestManifestSchema1EditedImageNeedsLayerDiffIDs(t *testing.T) {
 
 func TestManifestSchema1EditedImage(t *testing.T) {
 	original := manifestSchema1FromFixture(t, "schema1.json")
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
@@ -468,7 +468,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
-	}, types.ManifestUpdateInformation{
+	}, EditedImageInfo{
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -514,7 +514,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	_, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       encryptedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
-	}, types.ManifestUpdateInformation{
+	}, EditedImageInfo{
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -549,7 +549,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
-	}, types.ManifestUpdateInformation{
+	}, EditedImageInfo{
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -595,7 +595,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       encryptedLayers,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
-	}, types.ManifestUpdateInformation{
+	}, EditedImageInfo{
 		LayerInfos:   encryptedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
