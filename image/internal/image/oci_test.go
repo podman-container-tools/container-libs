@@ -415,7 +415,7 @@ func newOCI1ImageSource(t *testing.T, configFixture string, dockerRef string) *o
 }
 
 func TestManifestOCI1EditedImage(t *testing.T) {
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
@@ -452,7 +452,7 @@ func TestManifestOCI1EditedImage(t *testing.T) {
 	} {
 		_, err = original.editedImage(context.Background(), EditedImageEdits{
 			ManifestMIMEType: mime,
-		}, types.ManifestUpdateInformation{
+		}, EditedImageInfo{
 			Destination: &memoryImageDest{ref: originalSrc.ref},
 		})
 		assert.NoError(t, err, mime)
@@ -479,7 +479,7 @@ func TestManifestOCI1EditedImage(t *testing.T) {
 // successfulOCI1Conversion verifies that an edit of original with edits suceeeds, and and original continues to match originalClone.
 // It returns the resulting image, for more checks
 func successfulOCI1Conversion(t *testing.T, original genericManifest, originalClone genericManifest,
-	edits EditedImageEdits, info types.ManifestUpdateInformation,
+	edits EditedImageEdits, info EditedImageInfo,
 ) types.Image {
 	res, err := original.editedImage(context.Background(), edits, info)
 	require.NoError(t, err)
@@ -499,7 +499,7 @@ func TestManifestOCI1ConvertToManifestSchema1(t *testing.T) {
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
 	original2 := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
 	memoryDest := &memoryImageDest{ref: originalSrc.ref}
-	memoryDestInfo := types.ManifestUpdateInformation{
+	memoryDestInfo := EditedImageInfo{
 		Destination: memoryDest,
 	}
 	res := successfulOCI1Conversion(t, original, original2, EditedImageEdits{
@@ -654,7 +654,7 @@ func TestManifestOCI1ConvertToManifestSchema1(t *testing.T) {
 }
 
 func TestConvertToManifestSchema2(t *testing.T) {
-	destInfo := types.ManifestUpdateInformation{}
+	destInfo := EditedImageInfo{}
 
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd-copy:latest")
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
