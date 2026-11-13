@@ -52,20 +52,27 @@ type genericManifest interface {
 	// algorithms depends not on the current format, but possibly on the target of a conversion (if EditedImage converts
 	// to a different manifest format).
 	CanChangeLayerCompression(mimeType string) bool
-	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(options) needs InformationOnly.LayerDiffIDs.
-	// This is a horribly specific interface, but computing InformationOnly.LayerDiffIDs can be very expensive to compute
+	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs ManifestUpdateInformation.LayerDiffIDs.
+	// This is a horribly specific interface, but computing ManifestUpdateInformation.LayerDiffIDs can be very expensive to compute
 	// (most importantly it forces us to download the full layers even if they are already present at the destination).
-	EditedImageNeedsLayerDiffIDs(options types.ManifestUpdateOptions) bool
-	// editedImage returns a types.Image modified according to options.
-	// Everything in options.InformationOnly should be provided, other fields should be set only if a modification is desired.
+	EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool
+	// editedImage returns a types.Image modified according to edits.
+	// Everything in info should be provided, other fields should be set only if a modification is desired.
 	// This does not change the state of the original Image object.
 	// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
-	// manifests of type options.ManifestMIMEType can not include layers that are compressed
+	// manifests of type edits.ManifestMIMEType can not include layers that are compressed
 	// in accordance with the CompressionOperation and CompressionAlgorithm specified in one
-	// or more options.LayerInfos items, though retrying with a different
-	// options.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
+	// or more edits.LayerInfos items, though retrying with a different
+	// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 	// values might succeed.
-	editedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error)
+	editedImage(ctx context.Context, edits EditedImageEdits, info types.ManifestUpdateInformation) (types.Image, error)
+}
+
+// EditedImageEdits collects requested edits in EditedImage as named optional arguments.
+type EditedImageEdits struct {
+	LayerInfos              []types.BlobInfo // Complete BlobInfos (size+digest+urls+annotations) which should replace the originals, in order (the root layer first, and then successive layered layers). BlobInfos' MediaType fields are ignored.
+	EmbeddedDockerReference reference.Named
+	ManifestMIMEType        string
 }
 
 // manifestInstanceFromBlob returns a genericManifest implementation for (manblob, mt) in src.
@@ -98,31 +105,33 @@ func manifestLayerInfosToBlobInfos(layers []manifest.LayerInfo) []types.BlobInfo
 
 // manifestConvertFn (a method of genericManifest object) returns a genericManifest implementation
 // converted to a specific manifest MIME type.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original genericManifest object.
-type manifestConvertFn func(ctx context.Context, options *types.ManifestUpdateOptions) (genericManifest, error)
+type manifestConvertFn func(ctx context.Context, edits *EditedImageEdits,
+	info types.ManifestUpdateInformation) (genericManifest, error)
 
 // convertManifestIfRequiredWithUpdate will run conversion functions of a manifest if
-// required and re-apply the options to the converted type.
+// required and re-apply the edits to the converted type.
 // It returns (nil, nil) if no conversion was requested.
-func convertManifestIfRequiredWithUpdate(ctx context.Context, options types.ManifestUpdateOptions, converters map[string]manifestConvertFn) (types.Image, error) {
-	if options.ManifestMIMEType == "" {
+func convertManifestIfRequiredWithUpdate(ctx context.Context, edits EditedImageEdits, info types.ManifestUpdateInformation,
+	converters map[string]manifestConvertFn,
+) (types.Image, error) {
+	if edits.ManifestMIMEType == "" {
 		return nil, nil
 	}
 
-	converter, ok := converters[options.ManifestMIMEType]
+	converter, ok := converters[edits.ManifestMIMEType]
 	if !ok {
-		return nil, fmt.Errorf("Unsupported conversion type: %v", options.ManifestMIMEType)
+		return nil, fmt.Errorf("Unsupported conversion type: %v", edits.ManifestMIMEType)
 	}
 
-	optionsCopy := options
-	convertedManifest, err := converter(ctx, &optionsCopy)
+	editsCopy := edits
+	convertedManifest, err := converter(ctx, &editsCopy, info)
 	if err != nil {
 		return nil, err
 	}
 	convertedImage := memoryImageFromManifest(convertedManifest)
 
-	optionsCopy.ManifestMIMEType = ""
-	return convertedImage.editedImage(ctx, optionsCopy)
+	editsCopy.ManifestMIMEType = ""
+	return convertedImage.editedImage(ctx, editsCopy, info)
 }

@@ -8,9 +8,12 @@ import (
 	"slices"
 	"testing"
 
+	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/pkg/compression"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
 	"go.podman.io/image/v5/types"
 )
@@ -21,9 +24,9 @@ func TestCommonImageEditedImage(t *testing.T) {
 	original := commonImage{manifestOCI1FromFixture(t, originalSrc, "oci1.json")}
 
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
-	res, err := original.EditedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err := original.EditedImage(context.Background(), EditedImageEdits{
 		LayerInfos: layerInfos,
-	})
+	}, types.ManifestUpdateInformation{})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
 }
@@ -53,6 +56,44 @@ func TestCommonImageUpdatedImage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
+}
+
+func TestEditedImageEditsFromManifestUpdateOptions(t *testing.T) {
+	layerInfos := []types.BlobInfo{
+		{
+			Digest:               "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Size:                 42,
+			URLs:                 []string{"https://example.com/"},
+			Annotations:          map[string]string{"a": "b"},
+			MediaType:            "ignored",
+			CompressionOperation: types.Compress,
+			CompressionAlgorithm: &compression.Gzip,
+			CryptoOperation:      types.Encrypt,
+		},
+		{
+			Digest:               "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			Size:                 42,
+			URLs:                 []string{"https://example.com/"},
+			Annotations:          map[string]string{"a": "b"},
+			MediaType:            "ignored",
+			CompressionOperation: types.Compress,
+			CompressionAlgorithm: &compression.Gzip,
+			CryptoOperation:      types.Encrypt,
+		},
+	}
+	embeddedRef, err := reference.ParseNormalizedNamed("busybox:latest")
+	require.NoError(t, err)
+	res := editedImageEditsFromManifestUpdateOptions(&types.ManifestUpdateOptions{
+		LayerInfos:              layerInfos,
+		EmbeddedDockerReference: embeddedRef,
+		ManifestMIMEType:        imgspecv1.MediaTypeImageManifest,
+		InformationOnly:         types.ManifestUpdateInformation{},
+	})
+	assert.Equal(t, EditedImageEdits{
+		LayerInfos:              layerInfos,
+		EmbeddedDockerReference: embeddedRef,
+		ManifestMIMEType:        imgspecv1.MediaTypeImageManifest,
+	}, res)
 }
 
 // assertJSONEqualsFixture tests that jsonBytes is structurally equal to fixture,
