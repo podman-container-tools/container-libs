@@ -426,19 +426,21 @@ func (d *memoryImageDest) HasThreadSafePutBlob() bool {
 	panic("Unexpected call to a mock function")
 }
 
-func (d *memoryImageDest) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, _ private.PutBlobOptions) (private.UploadedBlob, error) {
-	if d.storedBlobs == nil {
-		d.storedBlobs = make(map[digest.Digest][]byte)
-	}
-	if inputInfo.Digest == "" {
-		panic("inputInfo.Digest unexpectedly empty")
+func (d *memoryImageDest) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
+	if err != nil {
+		return private.UploadedBlob{}, err
 	}
 	contents, err := io.ReadAll(stream)
 	if err != nil {
 		return private.UploadedBlob{}, err
 	}
-	d.storedBlobs[inputInfo.Digest] = contents
-	return private.UploadedBlob{Digest: inputInfo.Digest, Size: int64(len(contents))}, nil
+	blobDigest := digestAlgorithm.FromBytes(contents)
+	d.storedBlobs[blobDigest] = contents
+	return private.UploadedBlob{Digest: blobDigest, Size: int64(len(contents))}, nil
 }
 
 func (d *memoryImageDest) TryReusingBlobWithOptions(context.Context, types.BlobInfo, private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
@@ -694,6 +696,56 @@ func TestConvertToManifestSchema1(t *testing.T) {
 		{Digest: GzippedEmptyLayerDigest, Size: -1},
 		{Digest: GzippedEmptyLayerDigest, Size: -1},
 	}, s1Manifest.LayerInfos())
+
+	// digests.Options are honored when uploading the empty layer
+	sha512EmptyLayerDigest := digest.SHA512.FromBytes(GzippedEmptyLayer)
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Digest
+	}{
+		{digestsMustUse(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsPrefer(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsDefault(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsMustUse(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digestsPrefer(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digestsDefault(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digests.CanonicalDefault(), GzippedEmptyLayerDigest},
+	} {
+		digestDestInfo := memoryDestInfo
+		digestDestInfo.Digests = c.digests
+		clear(memoryDest.storedBlobs)
+
+		res, err = original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
+		}, digestDestInfo)
+		require.NoError(t, err)
+		// The empty layer was uploaded using the expected digest, and nothing else was uploaded.
+		assert.Equal(t, map[digest.Digest][]byte{c.expected: GzippedEmptyLayer}, memoryDest.storedBlobs)
+		mt = res.manifestMIMEType()
+		assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+		convertedJSON, err = res.serialize()
+		require.NoError(t, err)
+		// Layers have been updated as expected
+		s1Manifest, err = manifestSchema1FromManifest(convertedJSON)
+		require.NoError(t, err)
+		assert.Equal(t, []types.BlobInfo{
+			{Digest: "sha256:6a5a5368e0c2d3e5909184fa28ddfd56072e7ff3ee9a945876f7eee5896ef5bb", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:1bbf5d58d24c47512e234a5623474acf65ae00d4d1414272a893204f44cc680c", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:8f5dc8a4b12c307ac84de90cdd9a7f3915d1be04c9388868ca118831099c67a9", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:bbd6b22eb11afce63cc76f6bc41042d99f10d6024c96b655dafba930b8d25909", Size: -1},
+			{Digest: "sha256:960e52ecf8200cbd84e70eb2ad8678f4367e50d14357021872c10fa3fc5935fa", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+		}, s1Manifest.LayerInfos())
+	}
 
 	// Conversion to schema1 with encryption fails
 	_, err = original.editedImage(context.Background(), EditedImageEdits{
