@@ -16,7 +16,7 @@ type commonImage struct {
 	genericManifest // Embedded anonymously, so that an anonymous embedding of commonImage exposes the genericManifest methods as well.
 }
 
-// EditedImage returns a types.Image modified according to edits.
+// EditedImage returns an EditableImage modified according to edits.
 // Everything in info should be provided, other fields should be set only if a modification is desired.
 // This does not change the state of the original Image object.
 // The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
@@ -25,7 +25,7 @@ type commonImage struct {
 // or more edits.LayerInfos items, though retrying with a different
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
-func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error) {
+func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (EditableImage, error) {
 	m, err := i.genericManifest.editedImage(ctx, edits, info)
 	if err != nil {
 		return nil, err

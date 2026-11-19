@@ -30,7 +30,11 @@ func TestCommonImageEditedImage(t *testing.T) {
 		LayerInfos: layerInfos,
 	}, EditedImageInfo{})
 	require.NoError(t, err)
-	assert.Equal(t, layerInfos, res.LayerInfos())
+	manifestblob, mt, err := res.Manifest(context.Background())
+	require.NoError(t, err)
+	m, err := manifestInstanceFromBlob(context.Background(), nil, originalSrc, manifestblob, mt)
+	require.NoError(t, err)
+	assert.Equal(t, layerInfos, m.LayerInfos())
 
 	_, err = original.EditedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: "an unknown MIME type",

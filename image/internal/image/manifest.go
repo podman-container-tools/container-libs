@@ -20,12 +20,7 @@ import (
 type genericManifest interface {
 	serialize() ([]byte, error)
 	manifestMIMEType() string
-	// ConfigInfo returns a complete BlobInfo for the separate config object, or a BlobInfo{Digest:""} if there isn't a separate object.
-	// Note that the config object may not exist in the underlying storage in the return value of UpdatedImage! Use ConfigBlob() below.
-	ConfigInfo() types.BlobInfo
-	// ConfigBlob returns the blob described by ConfigInfo, iff ConfigInfo().Digest != ""; nil otherwise.
-	// The result is cached; it is OK to call this however often you need.
-	ConfigBlob(context.Context) ([]byte, error)
+	genericConfigProvider
 	// OCIConfig returns the image configuration as per OCI v1 image-spec. Information about
 	// layers in the resulting configuration isn't guaranteed to be returned to due how
 	// old image manifests work (docker v2s1 especially).
@@ -70,6 +65,35 @@ type genericManifest interface {
 	// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 	// values might succeed.
 	editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error)
+}
+
+// genericConfigProvider is the intersection of EditableImage and types.Image which a genericManifest needs to implement.
+type genericConfigProvider interface {
+	// ConfigInfo returns a complete BlobInfo for the separate config object, or a BlobInfo{Digest:""} if there isn't a separate object.
+	// Note that the config object may not exist in the underlying storage in the return value of UpdatedImage! Use ConfigBlob() below.
+	ConfigInfo() types.BlobInfo
+	// ConfigBlob returns the blob described by ConfigInfo, iff ConfigInfo().Digest != ""; nil otherwise.
+	// The result is cached; it is OK to call this however often you need.
+	ConfigBlob(context.Context) ([]byte, error)
+}
+
+// EditableImage is either a SourcedImage, or an outcome of EditedImage(),
+// which allows either consuming the outcome of the edits, or calling EditedImage() again.
+type EditableImage interface {
+	// EditedImage returns an EditableImage modified according to edits.
+	// Everything in info should be provided, other fields should be set only if a modification is desired.
+	// This does not change the state of the original Image object.
+	// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
+	// manifests of type edits.ManifestMIMEType can not include layers that are compressed
+	// in accordance with the CompressionOperation and CompressionAlgorithm specified in one
+	// or more edits.LayerInfos items, though retrying with a different
+	// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
+	// values might succeed.
+	EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (EditableImage, error)
+
+	// Manifest is like ImageSource.GetManifest, but the result is cached; it is OK to call this however often you need.
+	Manifest(ctx context.Context) ([]byte, string, error)
+	genericConfigProvider
 }
 
 // EditedImageEdits collects requested edits in EditedImage as named optional arguments.
