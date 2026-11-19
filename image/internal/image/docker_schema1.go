@@ -104,7 +104,7 @@ func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) b
 	return (edits.ManifestMIMEType == manifest.DockerV2Schema2MediaType || edits.ManifestMIMEType == imgspecv1.MediaTypeImageManifest)
 }
 
-// editedImage returns a types.Image modified according to edits.
+// editedImage returns a genericManifest modified according to edits.
 // Everything in info should be provided, other fields should be set only if a modification is desired.
 // This does not change the state of the original Image object.
 // The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
@@ -113,7 +113,7 @@ func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) b
 // or more edits.LayerInfos items, though retrying with a different
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
-func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error) {
+func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	copied := manifestSchema1{m: manifest.Schema1Clone(m.m)}
 
 	// We have 2 MIME types for schema 1, which are basically equivalent (even the un-"Signed" MIME type will be rejected if there isn’t a signature; so,
@@ -147,7 +147,7 @@ func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdit
 		}
 	}
 
-	return memoryImageFromManifest(&copied), nil
+	return &copied, nil
 }
 
 // convertToManifestSchema2Generic returns a genericManifest implementation converted to manifest.DockerV2Schema2MediaType.

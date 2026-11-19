@@ -160,7 +160,7 @@ func (m *manifestSchema2) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) b
 	return false
 }
 
-// editedImage returns a types.Image modified according to edits.
+// editedImage returns a genericManifest modified according to edits.
 // Everything in info should be provided, other fields should be set only if a modification is desired.
 // This does not change the state of the original Image object.
 // The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
@@ -169,7 +169,7 @@ func (m *manifestSchema2) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) b
 // or more edits.LayerInfos items, though retrying with a different
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
-func (m *manifestSchema2) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error) {
+func (m *manifestSchema2) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	copied := manifestSchema2{ // NOTE: This is not a deep copy, it still shares slices etc.
 		src:        m.src,
 		configBlob: m.configBlob,
@@ -197,7 +197,7 @@ func (m *manifestSchema2) editedImage(ctx context.Context, edits EditedImageEdit
 	}
 	// Ignore edits.EmbeddedDockerReference: it may be set when converting from schema1 to schema2, but we really don't care.
 
-	return memoryImageFromManifest(&copied), nil
+	return &copied, nil
 }
 
 func oci1DescriptorFromSchema2Descriptor(d manifest.Schema2Descriptor) imgspecv1.Descriptor {

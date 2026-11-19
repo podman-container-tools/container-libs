@@ -29,6 +29,11 @@ func TestCommonImageEditedImage(t *testing.T) {
 	}, EditedImageInfo{})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
+
+	_, err = original.EditedImage(context.Background(), EditedImageEdits{
+		ManifestMIMEType: "an unknown MIME type",
+	}, EditedImageInfo{})
+	assert.Error(t, err)
 }
 
 func TestCommonImageUpdatedImageNeedsLayerDiffIDs(t *testing.T) {
@@ -56,6 +61,11 @@ func TestCommonImageUpdatedImage(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
+
+	_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		ManifestMIMEType: "an unknown MIME type",
+	})
+	assert.Error(t, err)
 }
 
 func TestEditedImageEditsFromManifestUpdateOptions(t *testing.T) {
