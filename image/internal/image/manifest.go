@@ -57,7 +57,7 @@ type genericManifest interface {
 	// This is a horribly specific interface, but computing EditedImageInfo.LayerDiffIDs can be very expensive to compute
 	// (most importantly it forces us to download the full layers even if they are already present at the destination).
 	EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool
-	// editedImage returns a types.Image modified according to edits.
+	// editedImage returns a genericManifest modified according to edits.
 	// Everything in info should be provided, other fields should be set only if a modification is desired.
 	// This does not change the state of the original Image object.
 	// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
@@ -66,7 +66,7 @@ type genericManifest interface {
 	// or more edits.LayerInfos items, though retrying with a different
 	// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 	// values might succeed.
-	editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error)
+	editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error)
 }
 
 // EditedImageEdits collects requested edits in EditedImage as named optional arguments.
@@ -123,7 +123,7 @@ type manifestConvertFn func(ctx context.Context, edits *EditedImageEdits, info E
 // It returns (nil, nil) if no conversion was requested.
 func convertManifestIfRequiredWithUpdate(ctx context.Context, edits EditedImageEdits, info EditedImageInfo,
 	converters map[string]manifestConvertFn,
-) (types.Image, error) {
+) (genericManifest, error) {
 	if edits.ManifestMIMEType == "" {
 		return nil, nil
 	}
@@ -138,8 +138,7 @@ func convertManifestIfRequiredWithUpdate(ctx context.Context, edits EditedImageE
 	if err != nil {
 		return nil, err
 	}
-	convertedImage := memoryImageFromManifest(convertedManifest)
 
 	editsCopy.ManifestMIMEType = ""
-	return convertedImage.editedImage(ctx, editsCopy, info)
+	return convertedManifest.editedImage(ctx, editsCopy, info)
 }

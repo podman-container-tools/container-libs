@@ -22,7 +22,11 @@ type commonImage struct {
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
 func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (types.Image, error) {
-	return i.genericManifest.editedImage(ctx, edits, info)
+	m, err := i.genericManifest.editedImage(ctx, edits, info)
+	if err != nil {
+		return nil, err
+	}
+	return memoryImageFromManifest(m), nil
 }
 
 // UpdatedImageNeedsLayerDiffIDs returns true iff UpdatedImage(options) needs InformationOnly.LayerDiffIDs.
@@ -42,7 +46,7 @@ func (i *commonImage) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdate
 // options.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
 func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error) {
-	return i.genericManifest.editedImage(ctx,
+	m, err := i.genericManifest.editedImage(ctx,
 		editedImageEditsFromManifestUpdateOptions(&options),
 		EditedImageInfo{
 			Destination: options.InformationOnly.Destination,
@@ -50,6 +54,10 @@ func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUp
 			LayerInfos:   options.InformationOnly.LayerInfos,
 			LayerDiffIDs: options.InformationOnly.LayerDiffIDs,
 		})
+	if err != nil {
+		return nil, err
+	}
+	return memoryImageFromManifest(m), nil
 }
 
 // editedImageEditsFromManifestUpdateOptions returns EditedImageEdits corresponding to types.ManifestUpdateOptions.
