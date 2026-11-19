@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/compression"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
@@ -32,7 +33,9 @@ func TestCommonImageEditedImage(t *testing.T) {
 
 	_, err = original.EditedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: "an unknown MIME type",
-	}, EditedImageInfo{})
+	}, EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
+	})
 	assert.Error(t, err)
 }
 
@@ -54,16 +57,22 @@ func TestCommonImageUpdatedImage(t *testing.T) {
 	// A minimal test, most testing happens for the individual format’s editedImage methods.
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
 	original := commonImage{manifestOCI1FromFixture(t, originalSrc, "oci1.json")}
+	memoryDest := newMemoryImageDest(originalSrc.ref)
+	memoryDestInfo := types.ManifestUpdateInformation{
+		Destination: memoryDest,
+	}
 
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
 	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
-		LayerInfos: layerInfos,
+		LayerInfos:      layerInfos,
+		InformationOnly: memoryDestInfo,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
 
 	_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
 		ManifestMIMEType: "an unknown MIME type",
+		InformationOnly:  memoryDestInfo,
 	})
 	assert.Error(t, err)
 }
