@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,4 +153,22 @@ func layerInfosWithCompressionEdits(input []types.BlobInfo, op types.LayerCompre
 		res[i].CompressionAlgorithm = algo
 	}
 	return res
+}
+
+func digestsMustUse(t *testing.T, algo digest.Algorithm) digests.Options {
+	opts, err := digests.MustUse(algo)
+	require.NoError(t, err)
+	return opts
+}
+
+func digestsPrefer(t *testing.T, algo digest.Algorithm) digests.Options {
+	opts, err := digests.CanonicalDefault().WithPreferred(algo)
+	require.NoError(t, err)
+	return opts
+}
+
+func digestsDefault(t *testing.T, algo digest.Algorithm) digests.Options {
+	opts, err := digests.CanonicalDefault().WithDefault(algo)
+	require.NoError(t, err)
+	return opts
 }
