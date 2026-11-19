@@ -3,6 +3,10 @@ package image
 import (
 	"context"
 
+	"go.podman.io/image/v5/internal/digests"
+	"go.podman.io/image/v5/internal/imagedestination"
+	"go.podman.io/image/v5/internal/private"
+	"go.podman.io/image/v5/pkg/blobinfocache/none"
 	"go.podman.io/image/v5/types"
 )
 
@@ -46,10 +50,22 @@ func (i *commonImage) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdate
 // options.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
 func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error) {
+	// Callers are, as documented above, required to provide everything in options.InformationOnly,
+	// but various callers that don’t convert to schema1 don’t do that… they would need to define
+	// (or c/image would need to provide) an always-failing ImageDestination to call this correctly.
+	// Instead (for now?) silently accept options.InformationOnly.Destination == nil, without crashing
+	// in FromPublic (and crash if the editedImage implementation ever needs to use the destination,
+	// just like previous versions would).
+	var destination private.ImageDestination
+	if options.InformationOnly.Destination != nil {
+		destination = imagedestination.FromPublic(options.InformationOnly.Destination)
+	}
 	m, err := i.genericManifest.editedImage(ctx,
 		editedImageEditsFromManifestUpdateOptions(&options),
 		EditedImageInfo{
-			Destination: options.InformationOnly.Destination,
+			Destination: destination,
+			Cache:       none.NoCache,
+			Digests:     digests.CanonicalDefault(),
 
 			LayerInfos:   options.InformationOnly.LayerInfos,
 			LayerDiffIDs: options.InformationOnly.LayerDiffIDs,

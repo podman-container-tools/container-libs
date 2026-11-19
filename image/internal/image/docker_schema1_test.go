@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/types"
 )
@@ -60,6 +61,7 @@ var schema1FixtureLayerDiffIDs = []digest.Digest{
 }
 
 var schema1FixtureInfo = EditedImageInfo{
+	Digests:      digests.CanonicalDefault(),
 	LayerInfos:   schema1FixtureLayerInfos,
 	LayerDiffIDs: schema1FixtureLayerDiffIDs,
 }
@@ -380,7 +382,9 @@ func TestManifestSchema1EditedImageNeedsLayerDiffIDs(t *testing.T) {
 
 func TestManifestSchema1EditedImage(t *testing.T) {
 	original := manifestSchema1FromFixture(t, "schema1.json")
-	destInfo := EditedImageInfo{}
+	destInfo := EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
+	}
 
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
@@ -470,6 +474,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	}, EditedImageInfo{
+		Digests:      digests.CanonicalDefault(),
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -517,6 +522,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 		LayerInfos:       encryptedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	}, EditedImageInfo{
+		Digests:      digests.CanonicalDefault(),
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -553,6 +559,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 	}, EditedImageInfo{
+		Digests:      digests.CanonicalDefault(),
 		LayerInfos:   updatedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
@@ -600,6 +607,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 		LayerInfos:       encryptedLayers,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 	}, EditedImageInfo{
+		Digests:      digests.CanonicalDefault(),
 		LayerInfos:   encryptedLayers,
 		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
 	})
