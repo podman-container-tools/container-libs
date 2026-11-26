@@ -39,6 +39,7 @@ import (
 	"go.podman.io/storage/pkg/chunked"
 	"go.podman.io/storage/pkg/chunked/toc"
 	"go.podman.io/storage/pkg/ioutils"
+	"go.podman.io/storage/pkg/stringid"
 )
 
 var (
@@ -790,12 +791,27 @@ func (s *storageImageDestination) trustedLayerIdentityDataLocked(layerIndex int,
 	return res, true
 }
 
-// computeMatchingDigest computes a digest which deterministically identifies the image by
-// its contents, used to decide whether a newly-pulled image is the same as an already-stored
-// one; it is equivalent to the value historically used as the image ID.  If the manifest is
-// not of a type that we recognize, the zero value is returned, indicating that no
-// recommendation is available and a random ID should be used if one needs to be allocated.
-func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (digest.Digest, error) {
+// imageIdentity is the identity under which the image being committed is known.
+type imageIdentity struct {
+	// userID is the image ID explicitly requested by the reference, or "".
+	userID string
+	// matchingDigest is the content-based identity of the image, or "" if none.
+	matchingDigest digest.Digest
+	// traditionalID is the deterministic image ID which older versions would have
+	// used for the same contents, or "" if none applies (the identity is not a
+	// SHA-256 digest, or layers were identified by a TOC).
+	traditionalID string
+}
+
+// computeImageIdentity computes the identity under which the image being committed
+// should be found or created.  A user-specified ID takes precedence; otherwise the
+// image is identified by its contents, and, when that identity uses the historical
+// scheme, the deterministic image ID older versions would have assigned is provided
+// as well.
+func (s *storageImageDestination) computeImageIdentity(m manifest.Manifest) (imageIdentity, error) {
+	if s.imageRef.id != "" {
+		return imageIdentity{userID: s.imageRef.id}, nil
+	}
 	// This is outside of the scope of HasThreadSafePutBlob, so we don’t need to hold s.lock.
 
 	layerInfos := m.LayerInfos()
@@ -813,14 +829,14 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 			}
 			trusted, ok := s.trustedLayerIdentityDataLocked(i, li.Digest)
 			if !ok { // We have already committed all layers if we get to this point, so the data must have been available.
-				return "", fmt.Errorf("internal inconsistency: layer (%d, %q) not found", i, li.Digest)
+				return imageIdentity{}, fmt.Errorf("internal inconsistency: layer (%d, %q) not found", i, li.Digest)
 			}
 			if trusted.diffID == "" {
 				if trusted.layerIdentifiedByTOC {
 					logrus.Infof("v2s1 image uses a layer identified by TOC with unknown diffID; choosing a random image ID")
-					return "", nil
+					return imageIdentity{}, nil
 				}
-				return "", fmt.Errorf("internal inconsistency: layer (%d, %q) is not identified by TOC and has no diffID", i, li.Digest)
+				return imageIdentity{}, fmt.Errorf("internal inconsistency: layer (%d, %q) is not identified by TOC and has no diffID", i, li.Digest)
 			}
 			diffIDs = append(diffIDs, trusted.diffID)
 		}
@@ -828,7 +844,7 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 		// We know the ID calculation doesn't actually use the diffIDs, so we don't need to populate
 		// the diffID list.
 	default:
-		return "", nil
+		return imageIdentity{}, nil
 	}
 
 	// We want to use the same ID for “the same” images, but without risking unwanted sharing / malicious image corruption.
@@ -847,10 +863,10 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	// (skopeo copy --format v2s2 docker://…/zstd-chunked-image containers-storage:… ). So this is not happening only in the OCI case above.
 	ordinaryDigest, err := s.configContentsDigest(diffIDs)
 	if err != nil {
-		return "", err
+		return imageIdentity{}, err
 	}
 	if ordinaryDigest == "" {
-		return "", nil // The manifest type provides no content identity; the caller should use a random ID.
+		return imageIdentity{}, nil // The manifest type provides no content identity; the caller should use a random ID.
 	}
 	var tocIDInput strings.Builder
 	// ordinaryDigest is a digest of a config, which is a JSON value.
@@ -862,7 +878,7 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	for i, li := range layerInfos {
 		trusted, ok := s.trustedLayerIdentityDataLocked(i, li.Digest)
 		if !ok { // We have already committed all layers if we get to this point, so the data must have been available.
-			return "", fmt.Errorf("internal inconsistency: layer (%d, %q) not found", i, li.Digest)
+			return imageIdentity{}, fmt.Errorf("internal inconsistency: layer (%d, %q) not found", i, li.Digest)
 		}
 		layerValue := "" // An empty string is not a valid digest, so this is unambiguous with the TOC case.
 		if trusted.layerIdentifiedByTOC {
@@ -874,22 +890,68 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	}
 
 	if !hasLayerPulledByTOC {
-		return ordinaryDigest, nil
+		res := imageIdentity{matchingDigest: ordinaryDigest}
+		if ordinaryDigest.Algorithm() == digest.SHA256 {
+			// Older versions used the encoded config digest as the image ID.
+			res.traditionalID = ordinaryDigest.Encoded()
+		}
+		return res, nil
 	}
 	tocImageID := digest.FromString(tocIDInput.String())
 	logrus.Debugf("Ordinary matching digest %s; a layer was looked up by TOC, so using matching digest %s", ordinaryDigest, tocImageID.Encoded())
-	return tocImageID, nil
+	return imageIdentity{matchingDigest: tocImageID}, nil
 }
 
 // configContentsDigest returns the digest of the configuration contents of the image
 // being committed.
 func (s *storageImageDestination) configContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	ctx := context.Background() // All the data is already in memory; there is nothing to cancel.
-	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), nil))
+	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), &s.manifestDigest))
 	if err != nil {
 		return "", fmt.Errorf("parsing image to be committed: %w", err)
 	}
-	return sourced.ConfigContentsDigest(diffIDs, s.manifestDigest.Algorithm())
+	return sourced.ConfigContentsDigest(diffIDs)
+}
+
+// findExistingImage returns an image which has the given identity and top layer,
+// or (nil, nil) if no such image exists.  It also finds images created by older versions,
+// which have no MatchingDigest and store the matching digest value as their ID.
+// An image with the given identity but a different top layer is reported as storage.ErrDuplicateID.
+func (s *storageImageDestination) findExistingImage(identity imageIdentity, lastLayer string) (*storage.Image, error) {
+	store := s.imageRef.transport.store
+	var img *storage.Image
+	var err error
+	foundByMatchingDigest := false
+	if identity.matchingDigest != "" {
+		img, err = store.ImageByMatchingDigest(identity.matchingDigest)
+		foundByMatchingDigest = err == nil
+	} else {
+		err = storage.ErrImageUnknown
+	}
+	if err != nil {
+		if !errors.Is(err, storage.ErrImageUnknown) {
+			return nil, err
+		}
+		if identity.traditionalID == "" {
+			return nil, nil
+		}
+		img, err = store.Image(identity.traditionalID)
+		if err != nil {
+			if errors.Is(err, storage.ErrImageUnknown) {
+				return nil, nil
+			}
+			return nil, err
+		}
+	}
+	if img.TopLayer != lastLayer {
+		if foundByMatchingDigest {
+			logrus.Debugf("error creating image: image with matching digest %s exists (ID %q), but uses different layers", identity.matchingDigest, img.ID)
+			return nil, fmt.Errorf("an image with matching digest %q already exists (ID %q), but uses a different top layer: %w", identity.matchingDigest, img.ID, storage.ErrDuplicateID)
+		}
+		logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
+		return nil, fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
+	}
+	return img, nil
 }
 
 // getConfigBlob exists only to let us retrieve the configuration blob so that the manifest package can dig
@@ -1065,15 +1127,40 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		}
 	}
 
-	id := layerID(parentLayer, trusted)
+	store := s.imageRef.transport.store
+	identity := trusted.diffID
+	if trusted.layerIdentifiedByTOC {
+		identity = trusted.tocDigest
+	}
 
-	if layer, err2 := s.imageRef.transport.store.Layer(id); layer != nil && err2 == nil {
-		// There's already a layer that should have the right contents, just reuse it.
+	if identity != "" {
+		var layers []storage.Layer
+		var err2 error
+		if trusted.layerIdentifiedByTOC {
+			layers, err2 = store.LayersWithParentAndTOCDigest(parentLayer, identity)
+		} else {
+			layers, err2 = store.LayersWithParentAndUncompressedDigest(parentLayer, identity)
+		}
+		if err2 == nil && len(layers) > 0 {
+			// There's already a layer that should have the right contents, just reuse it.
+			s.indexToStorageID[index] = layers[0].ID
+			return false, nil
+		}
+	}
+
+	legacyID := legacyChainID(parentLayer, trusted)
+	if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
+		// This is a record created by an older version. Reuse it.
 		s.indexToStorageID[index] = layer.ID
 		return false, nil
 	}
 
-	layer, err := s.createNewLayer(index, trusted, parentLayer, id)
+	newLayerID := legacyID
+	if identity != "" && identity.Algorithm() != digest.SHA256 {
+		newLayerID = stringid.GenerateRandomID()
+	}
+
+	layer, err := s.createNewLayer(index, trusted, parentLayer, newLayerID)
 	if err != nil {
 		return false, err
 	}
@@ -1084,8 +1171,9 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	return false, nil
 }
 
-// layerID computes a layer (“chain”) ID for (a possibly-empty parentID, trusted)
-func layerID(parentID string, trusted trustedLayerIdentityData) string {
+// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty parentID, trusted).
+// It is still used to preserve SHA-256 layer IDs and to find records created by older versions.
+func legacyChainID(parentID string, trusted trustedLayerIdentityData) string {
 	var component string
 	mustHash := false
 	if trusted.layerIdentifiedByTOC {
@@ -1335,18 +1423,7 @@ func newUncommittedImageSource(d *storageImageDestination) *uncommittedImageSour
 }
 
 func (u *uncommittedImageSource) Reference() types.ImageReference {
-	return uncommittedImageSourceReference{u.d.Reference()}
-}
-
-// uncommittedImageSourceReference hides the destination's Docker reference:
-// the uncommitted image source has no trusted external reference to validate
-// manifests against.
-type uncommittedImageSourceReference struct {
-	types.ImageReference
-}
-
-func (r uncommittedImageSourceReference) DockerReference() reference.Named {
-	return nil
+	return u.d.Reference()
 }
 
 func (u *uncommittedImageSource) Close() error {
@@ -1594,52 +1671,56 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	}
 
 	// Create the image record, pointing to the most-recently added layer.
-	// The image ID is not derived from the image contents; unless the caller
-	// requested a specific ID, c/storage assigns a random one.  The deterministic
-	// value which identifies "the same image" is stored separately as MatchingDigest.
-	intendedID := s.imageRef.id
-	var matchingDigest digest.Digest
-	if intendedID == "" {
-		matchingDigest, err = s.computeMatchingDigest(man)
-		if err != nil {
-			return err
-		}
-		if matchingDigest != "" {
-			imgOptions.MatchingDigest = matchingDigest
-		}
+	identity, err := s.computeImageIdentity(man)
+	if err != nil {
+		return err
 	}
+	intendedID := identity.userID
+	if intendedID == "" {
+		// Keep the historical deterministic ID for identities which older
+		// versions would have used, to minimize change on upgrade.
+		intendedID = identity.traditionalID
+	}
+	if identity.matchingDigest != "" {
+		imgOptions.MatchingDigest = identity.matchingDigest
+	}
+	store := s.imageRef.transport.store
 	oldNames := []string{}
-	img, err := s.imageRef.transport.store.CreateImage(intendedID, nil, lastLayer, "", imgOptions)
+	var img *storage.Image
+	reused := false
+	img, err = store.CreateImage(intendedID, nil, lastLayer, "", imgOptions)
 	if err != nil {
 		if !errors.Is(err, storage.ErrDuplicateID) && !errors.Is(err, storage.ErrDuplicateMatchingDigest) {
 			logrus.Debugf("error creating image: %q", err)
-			if intendedID == "" {
-				return fmt.Errorf("creating image with matching digest %q: %w", matchingDigest, err)
+			if identity.userID == "" {
+				return fmt.Errorf("creating image with matching digest %q: %w", identity.matchingDigest, err)
 			}
 			return fmt.Errorf("creating image %q: %w", intendedID, err)
 		}
-		// An image with the same MatchingDigest, or with the requested ID,
-		// already exists; reuse it.
-		if matchingDigest != "" {
-			img, err = s.imageRef.transport.store.ImageByMatchingDigest(matchingDigest)
-			if err != nil {
-				// Images created by older versions have no MatchingDigest, and
-				// store the matching digest value as their ID.
-				img, err = s.imageRef.transport.store.Image(matchingDigest.Encoded())
-			}
+		// The image already exists in the writable store (possibly created
+		// concurrently) with the same MatchingDigest, or the same requested or
+		// traditional ID; reuse it.
+		if identity.matchingDigest != "" {
+			img, err = s.findExistingImage(identity, lastLayer)
 		} else {
-			img, err = s.imageRef.transport.store.Image(intendedID)
+			img, err = store.Image(intendedID)
+			if err == nil && img.TopLayer != lastLayer {
+				logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
+				return fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
+			}
+		}
+		if err == nil && img == nil {
+			err = storage.ErrImageUnknown
 		}
 		if err != nil {
-			if matchingDigest != "" {
-				return fmt.Errorf("reading image with matching digest %q: %w", matchingDigest, err)
+			if identity.matchingDigest != "" {
+				return fmt.Errorf("reading image with matching digest %q: %w", identity.matchingDigest, err)
 			}
 			return fmt.Errorf("reading image %q: %w", intendedID, err)
 		}
-		if img.TopLayer != lastLayer {
-			logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
-			return fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
-		}
+		reused = true
+	}
+	if reused {
 		logrus.Debugf("reusing image ID %q", img.ID)
 		oldNames = append(oldNames, img.Names...)
 		// set the data items and metadata on the already-present image
@@ -1648,13 +1729,13 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		// been present with new values, when ideally we'd find a way
 		// to merge them since they all apply to the same image
 		for _, data := range imgOptions.BigData {
-			if err := s.imageRef.transport.store.SetImageBigData(img.ID, data.Key, data.Data, manifest.Digest); err != nil {
+			if err := store.SetImageBigData(img.ID, data.Key, data.Data, manifest.Digest); err != nil {
 				logrus.Debugf("error saving big data %q for image %q: %v", data.Key, img.ID, err)
 				return fmt.Errorf("saving big data %q for image %q: %w", data.Key, img.ID, err)
 			}
 		}
 		if imgOptions.Metadata != "" {
-			if err := s.imageRef.transport.store.SetMetadata(img.ID, imgOptions.Metadata); err != nil {
+			if err := store.SetMetadata(img.ID, imgOptions.Metadata); err != nil {
 				logrus.Debugf("error saving metadata for image %q: %v", img.ID, err)
 				return fmt.Errorf("saving metadata for image %q: %w", img.ID, err)
 			}
@@ -1664,15 +1745,20 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		logrus.Debugf("created new image ID %q with metadata %q", img.ID, imgOptions.Metadata)
 	}
 
-	// Clean up the unfinished image on any error.
-	// (Is this the right thing to do if the image has existed before?)
+	// Clean up the unfinished image on any error, but never delete an image which
+	// was already present before this commit.
 	commitSucceeded := false
 	defer func() {
-		if !commitSucceeded {
-			logrus.Errorf("Updating image %q (old names %v) failed, deleting it", img.ID, oldNames)
-			if _, err := s.imageRef.transport.store.DeleteImage(img.ID, true); err != nil {
-				logrus.Errorf("Error deleting incomplete image %q: %v", img.ID, err)
-			}
+		if commitSucceeded {
+			return
+		}
+		if reused {
+			logrus.Errorf("Updating reused image %q (old names %v) failed, not deleting it", img.ID, oldNames)
+			return
+		}
+		logrus.Errorf("Updating image %q (old names %v) failed, deleting it", img.ID, oldNames)
+		if _, err := store.DeleteImage(img.ID, true); err != nil {
+			logrus.Errorf("Error deleting incomplete image %q: %v", img.ID, err)
 		}
 	}()
 
@@ -1693,9 +1779,9 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		// Right now (2024-11), ReportResolvedReference is only used in c/common/libimage, where the caller only extracts the image ID,
 		// so the name does not matter; to give us options, copy.Options.ReportResolvedReference is explicitly refusing to document
 		// whether the value contains a name.
-		// Use img.ID, not intendedID: when the caller did not request a specific ID,
-		// intendedID is empty and img.ID is the (possibly randomly assigned, or
-		// reused) ID of the image we just created or found.
+		// Use img.ID, not the requested or traditional ID: img.ID is the
+		// (possibly randomly assigned, or reused) ID of the image we just
+		// created or found.
 		resolved, err := newReference(s.imageRef.transport, nil, img.ID)
 		if err != nil {
 			return fmt.Errorf("creating a resolved reference for (%s, %s): %w", s.imageRef.StringWithinTransport(), img.ID, err)
