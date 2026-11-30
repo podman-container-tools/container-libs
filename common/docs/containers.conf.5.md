@@ -175,7 +175,7 @@ Note, by default container engines using containers.conf, run with less
 capabilities than Docker. Docker runs additionally with "AUDIT_WRITE", "MKNOD" and "NET_RAW". If you need to add one of these capabilities for a
 particular container, you can use the --cap-add option or edit your system's containers.conf.
 
-**default_sysctls**=[]
+**default_sysctls**=["net.ipv4.ping_group_range=0 0"]
 
 A list of sysctls to be set in containers by default,
 specified as "name=value".
@@ -825,10 +825,10 @@ If this is changed, a lock renumbering must be performed, using the `podman syst
 
 Set the exit policy of the pod when the last container exits.  Supported policies are:
 
-| Exit Policy        | Description                                                                 |
-| ------------------ | --------------------------------------------------------------------------- |
-| *continue*         | The pod continues running when the last container exits. Used by default.   |
-| *stop*             | The pod is stopped when the last container exits. Used in `play kube`.      |
+| Exit Policy | Description                                                               |
+| ----------- | ------------------------------------------------------------------------- |
+| *continue*  | The pod continues running when the last container exits. Used by default. |
+| *stop*      | The pod is stopped when the last container exits. Used in `play kube`.    |
 
 **pull_policy**="always"|"missing"|"never"
 
@@ -1038,11 +1038,11 @@ On Mac, the default volumes are:
 Virtualization provider to be used for running a podman-machine VM. Empty value
 is interpreted as the default provider for the current host OS.
 
-| Platform | Default Virtualization provider         | Optional |
-| -------- | --------------------------------------- | -------- |
-| Linux    | "" (qemu)                               | None     |
-| Windows  | "" ("wsl": Windows Subsystem for Linux) | "hyperv" (Windows Server Virtualization) |
-| Mac      | "" ("libkrun": Launch machine via libkrun platform, optimized for sharing GPU with the machine) | "applehv" (Apple Hypervisor) |
+| Platform | Default Virtualization provider                                                                 | Optional                                 |
+| -------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Linux    | "" (qemu)                                                                                       | None                                     |
+| Windows  | "" ("wsl": Windows Subsystem for Linux)                                                         | "hyperv" (Windows Server Virtualization) |
+| Mac      | "" ("libkrun": Launch machine via libkrun platform, optimized for sharing GPU with the machine) | "applehv" (Apple Hypervisor)             |
 
 
 **rosetta**=false
