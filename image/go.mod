@@ -35,7 +35,7 @@ require (
 	github.com/sirupsen/logrus v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/sylabs/sif/v2 v2.24.2
-	github.com/ulikunitz/xz v0.5.17
+	github.com/ulikunitz/xz v0.5.18
 	github.com/vbauerster/mpb/v8 v8.16.3
 	go.etcd.io/bbolt v1.5.0
 	go.podman.io/storage v1.65.1
