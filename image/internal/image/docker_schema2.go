@@ -221,17 +221,8 @@ func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *types.Ma
 	dockerOCIImage.Config.OnBuild = nil
 	dockerOCIImage.Config.Shell = nil
 
-	// Preserve the standard OCI representation when there are no extensions;
-	// otherwise, use the Docker OCI type to retain the healthcheck.
 	var configOCIBytes []byte
-	if dockerOCIImage.Config.Healthcheck == nil {
-		configOCI := dockerOCIImage.Image
-		configOCI.Config = dockerOCIImage.Config.ImageConfig
-		configOCIBytes, err = json.Marshal(&configOCI)
-	} else {
-		configOCIBytes, err = json.Marshal(&dockerOCIImage)
-	}
-	if err != nil {
+	if configOCIBytes, err = json.Marshal(&dockerOCIImage); err != nil {
 		return nil, err
 	}
 
