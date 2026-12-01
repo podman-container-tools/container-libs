@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
@@ -495,28 +494,58 @@ func successfulOCI1Conversion(t *testing.T, original genericManifest, originalCl
 }
 
 func TestManifestOCI1ConvertToManifestSchema1(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		manifestFixture  string
+		configFixture    string
+		expectedManifest string
+	}{
+		{
+			name:             "basic",
+			manifestFixture:  "oci1.json",
+			configFixture:    "oci1-config.json",
+			expectedManifest: "oci1-to-schema1.json",
+		},
+		{
+			name:             "healthcheck",
+			manifestFixture:  "oci1-healthcheck.json",
+			configFixture:    "oci1-healthcheck-config.json",
+			expectedManifest: "oci1-healthcheck-to-schema1.json",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			originalSrc := newOCI1ImageSource(t, test.configFixture, "httpd-copy:latest")
+			original := manifestOCI1FromFixture(t, originalSrc, test.manifestFixture)
+			original2 := manifestOCI1FromFixture(t, originalSrc, test.manifestFixture)
+			memoryDest := &memoryImageDest{ref: originalSrc.ref}
+
+			res := successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
+				ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
+				InformationOnly: types.ManifestUpdateInformation{
+					Destination: memoryDest,
+				},
+			})
+
+			convertedJSON, mt, err := res.Manifest(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+			assertJSONEqualsFixture(t, convertedJSON, test.expectedManifest, "signatures")
+
+			assert.Equal(t, GzippedEmptyLayer, memoryDest.storedBlobs[GzippedEmptyLayerDigest])
+		})
+	}
+
+	// The remaining tests exercise additional conversion behaviors using the
+	// baseline image.
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd-copy:latest")
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
 	original2 := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
 	memoryDest := &memoryImageDest{ref: originalSrc.ref}
-	res := successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
-		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		InformationOnly: types.ManifestUpdateInformation{
-			Destination: memoryDest,
-		},
-	})
-
-	convertedJSON, mt, err := res.Manifest(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
-	assertJSONEqualsFixture(t, convertedJSON, "oci1-to-schema1.json", "signatures")
-
-	assert.Equal(t, GzippedEmptyLayer, memoryDest.storedBlobs[GzippedEmptyLayerDigest])
 
 	// Conversion to schema1 together with changing LayerInfos works as expected (which requires
 	// handling schema1 empty layers):
 	updatedLayers, updatedLayersCopy := modifiedLayerInfos(t, original.LayerInfos())
-	res = successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
+	res := successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
 		InformationOnly: types.ManifestUpdateInformation{
@@ -524,7 +553,7 @@ func TestManifestOCI1ConvertToManifestSchema1(t *testing.T) {
 		},
 	})
 	assert.Equal(t, updatedLayersCopy, updatedLayers) // updatedLayers have not been modified in place
-	convertedJSON, mt, err = res.Manifest(context.Background())
+	convertedJSON, mt, err := res.Manifest(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
 	// Layers have been updated as expected
@@ -675,25 +704,57 @@ func TestManifestOCI1ConvertToManifestSchema1(t *testing.T) {
 }
 
 func TestConvertToManifestSchema2(t *testing.T) {
+	tests := []struct {
+		name             string
+		manifestFixture  string
+		configFixture    string
+		expectedManifest string
+		expectedConfig   string
+	}{
+		{
+			name:             "basic",
+			manifestFixture:  "oci1.json",
+			configFixture:    "oci1-config.json",
+			expectedManifest: "oci1-to-schema2.json",
+			expectedConfig:   "oci1-to-schema2-config.json",
+		},
+		{
+			name:             "healthcheck",
+			manifestFixture:  "oci1-healthcheck.json",
+			configFixture:    "oci1-healthcheck-config.json",
+			expectedManifest: "oci1-healthcheck-to-schema2.json",
+			expectedConfig:   "oci1-healthcheck-to-schema2-config.json",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			originalSrc := newOCI1ImageSource(t, test.configFixture, "httpd-copy:latest")
+			original := manifestOCI1FromFixture(t, originalSrc, test.manifestFixture)
+			original2 := manifestOCI1FromFixture(t, originalSrc, test.manifestFixture)
+			res := successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
+				ManifestMIMEType: manifest.DockerV2Schema2MediaType,
+			})
+
+			convertedJSON, mt, err := res.Manifest(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, manifest.DockerV2Schema2MediaType, mt)
+			assertJSONEqualsFixture(t, convertedJSON, test.expectedManifest)
+
+			convertedConfig, err := res.ConfigBlob(context.Background())
+			require.NoError(t, err)
+			assertJSONEqualsFixture(t, convertedConfig, test.expectedConfig)
+		})
+	}
+
+	// The remaining tests exercise additional conversion behaviors using the
+	// baseline image.
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd-copy:latest")
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
-	original2 := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
-	res := successfulOCI1Conversion(t, original, original2, types.ManifestUpdateOptions{
-		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
-	})
-
-	convertedJSON, mt, err := res.Manifest(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, manifest.DockerV2Schema2MediaType, mt)
-	assertJSONEqualsFixture(t, convertedJSON, "oci1-to-schema2.json")
-
-	convertedConfig, err := res.ConfigBlob(context.Background())
-	require.NoError(t, err)
-	assertJSONEqualsFixture(t, convertedConfig, "oci1-to-schema2-config.json")
 
 	// This can share originalSrc because the config digest is the same between oci1-artifact.json and oci1.json
 	artifact := manifestOCI1FromFixture(t, originalSrc, "oci1-artifact.json")
-	_, err = artifact.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	_, err := artifact.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	})
 	var expected manifest.NonImageArtifactError
@@ -717,12 +778,12 @@ func TestConvertToManifestSchema2(t *testing.T) {
 	// Conversion to schema2 with simultaneous decryption is possible
 	updatedLayers := layerInfosWithCryptoOperation(encrypted.LayerInfos(), types.Decrypt)
 	updatedLayersCopy := slices.Clone(updatedLayers)
-	res = successfulOCI1Conversion(t, encrypted, encrypted2, types.ManifestUpdateOptions{
+	res := successfulOCI1Conversion(t, encrypted, encrypted2, types.ManifestUpdateOptions{
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	})
 	assert.Equal(t, updatedLayersCopy, updatedLayers) // updatedLayers have not been modified in place
-	convertedJSON, mt, err = res.Manifest(context.Background())
+	convertedJSON, mt, err := res.Manifest(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, manifest.DockerV2Schema2MediaType, mt)
 	s2Manifest, err := manifestSchema2FromManifest(originalSrc, convertedJSON)
@@ -755,7 +816,7 @@ func TestConvertToManifestSchema2(t *testing.T) {
 			MediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip",
 		},
 	}, s2Manifest.LayerInfos())
-	convertedConfig, err = res.ConfigBlob(context.Background())
+	convertedConfig, err := res.ConfigBlob(context.Background())
 	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedConfig, "oci1-to-schema2-config.json")
 
@@ -890,108 +951,4 @@ func TestManifestOCI1CanChangeLayerCompression(t *testing.T) {
 
 	artifact := manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1-artifact.json")
 	assert.False(t, artifact.CanChangeLayerCompression(imgspecv1.MediaTypeImageLayerGzip))
-}
-
-func manifestOCI1WithHealthcheck(t *testing.T) (genericManifest, *oci1ImageSource, *dockerspec.HealthcheckConfig) {
-	t.Helper()
-
-	configBlob := []byte(`{
-		"architecture": "amd64",
-		"os": "linux",
-		"config": {
-			"Cmd": ["my-command"],
-			"Healthcheck": {
-				"Test": ["CMD-SHELL", "curl -f http://localhost/health"],
-				"Interval": 30000000000,
-				"Timeout": 5000000000,
-				"StartPeriod": 10000000000,
-				"StartInterval": 2000000000,
-				"Retries": 3
-			}
-		},
-		"rootfs": {
-			"type": "layers",
-			"diff_ids": [
-				"sha256:0000000000000000000000000000000000000000000000000000000000000000"
-			]
-		},
-		"history": [
-			{
-				"created": "2026-11-06T06:12:51Z",
-				"created_by": "test"
-			}
-		]
-	}`)
-
-	expected := &dockerspec.HealthcheckConfig{
-		Test:          []string{"CMD-SHELL", "curl -f http://localhost/health"},
-		Interval:      30 * time.Second,
-		Timeout:       5 * time.Second,
-		StartPeriod:   10 * time.Second,
-		StartInterval: 2 * time.Second,
-		Retries:       3,
-	}
-
-	configDigest := digest.FromBytes(configBlob)
-
-	ref, err := reference.ParseNormalizedNamed("example.com/test:latest")
-	require.NoError(t, err)
-
-	src := &oci1ImageSource{
-		configBlobImageSource: configBlobImageSource{
-			expectedDigest: configDigest,
-			f: func() (io.ReadCloser, int64, error) {
-				return io.NopCloser(bytes.NewReader(configBlob)), int64(len(configBlob)), nil
-			},
-		},
-		ref: ref,
-	}
-
-	original := manifestOCI1FromComponents(imgspecv1.Descriptor{
-		MediaType: imgspecv1.MediaTypeImageConfig,
-		Size:      int64(len(configBlob)),
-		Digest:    configDigest,
-	}, src, nil, layerDescriptorsLikeFixture[:1])
-
-	return original, src, expected
-}
-
-func TestConvertToManifestSchema1PreservesHealthcheck(t *testing.T) {
-	original, src, expected := manifestOCI1WithHealthcheck(t)
-
-	converted, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
-		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		InformationOnly: types.ManifestUpdateInformation{
-			Destination: &memoryImageDest{ref: src.ref},
-		},
-	})
-	require.NoError(t, err)
-
-	manifestBlob, mt, err := converted.Manifest(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
-
-	var schema1 manifest.Schema1
-	require.NoError(t, json.Unmarshal(manifestBlob, &schema1))
-	require.Len(t, schema1.History, 1)
-
-	var config dockerspec.DockerOCIImage
-	require.NoError(t, json.Unmarshal([]byte(schema1.History[0].V1Compatibility), &config))
-	require.Equal(t, expected, config.Config.Healthcheck)
-}
-
-func TestConvertToManifestSchema2PreservesHealthcheck(t *testing.T) {
-	original, _, expected := manifestOCI1WithHealthcheck(t)
-
-	converted, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
-		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
-	})
-	require.NoError(t, err)
-
-	configBlob, err := converted.ConfigBlob(context.Background())
-	require.NoError(t, err)
-
-	var config dockerspec.DockerOCIImage
-	require.NoError(t, json.Unmarshal(configBlob, &config))
-	require.Equal(t, expected, config.Config.Healthcheck)
 }
