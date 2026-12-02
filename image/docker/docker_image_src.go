@@ -330,44 +330,28 @@ func (s *dockerImageSource) ensureManifestIsLoaded(ctx context.Context) error {
 	return nil
 }
 
-// splitHTTP200ResponseToPartial splits a 200 response in multiple streams as specified by the chunks
-func splitHTTP200ResponseToPartial(streams chan io.ReadCloser, errs chan error, body io.ReadCloser, chunks []private.ImageSourceChunk) {
+// splitHTTP200ResponseToPartial serves an offset-0 prefix of length requestedPrefixLength
+// from a 200 response body (math.MaxUint64 means the whole body).
+func splitHTTP200ResponseToPartial(streams chan io.ReadCloser, errs chan error, body io.ReadCloser, requestedPrefixLength uint64) {
 	defer close(streams)
 	defer close(errs)
-	currentOffset := uint64(0)
 
 	body = makeBufferedNetworkReader(body, 64, 16384)
 	defer body.Close()
-	for _, c := range chunks {
-		if c.Offset != currentOffset {
-			if c.Offset < currentOffset {
-				errs <- fmt.Errorf("invalid chunk offset specified %v (expected >= %v)", c.Offset, currentOffset)
-				break
-			}
-			toSkip := c.Offset - currentOffset
-			if _, err := io.Copy(io.Discard, io.LimitReader(body, int64(toSkip))); err != nil {
-				errs <- err
-				break
-			}
-			currentOffset += toSkip
-		}
-		var reader io.Reader
-		if c.Length == math.MaxUint64 {
-			reader = body
-		} else {
-			reader = io.LimitReader(body, int64(c.Length))
-		}
-		s := signalCloseReader{
-			closed:        make(chan struct{}),
-			stream:        io.NopCloser(reader),
-			consumeStream: true,
-		}
-		streams <- s
 
-		// Wait until the stream is closed before going to the next chunk
-		<-s.closed
-		currentOffset += c.Length
+	var reader io.Reader
+	if requestedPrefixLength == math.MaxUint64 {
+		reader = body
+	} else {
+		reader = io.LimitReader(body, int64(requestedPrefixLength))
 	}
+	s := signalCloseReader{
+		closed:        make(chan struct{}),
+		stream:        io.NopCloser(reader),
+		consumeStream: true,
+	}
+	streams <- s
+	<-s.closed
 }
 
 // handle206Response reads a 206 response and send each part as a separate ReadCloser to the streams chan.
@@ -571,7 +555,7 @@ func fetchBlobAt(ctx context.Context, client *dockerClient, physRef dockerRefere
 		// convert it to a series of streams as it would have been done with 206.
 		streams := make(chan io.ReadCloser)
 		errs := make(chan error)
-		go splitHTTP200ResponseToPartial(streams, errs, res.Body, chunks)
+		go splitHTTP200ResponseToPartial(streams, errs, res.Body, chunks[0].Length)
 		return streams, errs, nil
 	case http.StatusPartialContent:
 		mediaType, params, err := parseMediaType(res.Header.Get("Content-Type"))

@@ -13,8 +13,7 @@ import (
 // fullBlobOnlySource is an ImageSourceSeekable that, like a server without multi-range support,
 // only serves a request for the whole blob and fails the others with ErrFullBlobResponse.
 type fullBlobOnlySource struct {
-	blob     []byte
-	full     []byte // If not nil, the data returned for the whole-blob request instead of blob
+	blob     []byte // data returned for the whole-blob request
 	requests int
 }
 
@@ -23,11 +22,7 @@ func (s *fullBlobOnlySource) GetBlobAt(chunks []ImageSourceChunk) (chan io.ReadC
 	if len(chunks) != 1 || chunks[0].Offset != 0 {
 		return nil, nil, ErrFullBlobResponse{}
 	}
-	data := s.blob
-	if s.full != nil {
-		data = s.full
-	}
-	return newSeekableFile(nopCloser{bytes.NewReader(data)}).GetBlobAt([]ImageSourceChunk{{Offset: 0, Length: uint64(len(data))}})
+	return newSeekableFile(nopCloser{bytes.NewReader(s.blob)}).GetBlobAt([]ImageSourceChunk{{Offset: 0, Length: uint64(len(s.blob))}})
 }
 
 func TestFullBlobFallbackGetBlobAt(t *testing.T) {
@@ -63,11 +58,11 @@ func TestFullBlobFallbackGetBlobAt(t *testing.T) {
 
 func TestFullBlobFallbackGetBlobAtWrongSize(t *testing.T) {
 	blob := []byte("0123456789abcdef")
-	for _, full := range [][]byte{
+	for _, served := range [][]byte{
 		append(append([]byte{}, blob...), "extra data"...), // Too much
 		blob[:len(blob)-1], // Too little
 	} {
-		f := &fullBlobFallback{source: &fullBlobOnlySource{blob: blob, full: full}, tmpDir: t.TempDir(), blobDigest: digest.FromBytes(blob), blobSize: int64(len(blob))}
+		f := &fullBlobFallback{source: &fullBlobOnlySource{blob: served}, tmpDir: t.TempDir(), blobDigest: digest.FromBytes(blob), blobSize: int64(len(blob))}
 		_, _, err := f.GetBlobAt([]ImageSourceChunk{{Offset: 2, Length: 2}})
 		assert.Error(t, err)
 		assert.NoError(t, f.Close())
@@ -76,8 +71,8 @@ func TestFullBlobFallbackGetBlobAtWrongSize(t *testing.T) {
 
 func TestFullBlobFallbackGetBlobAtWrongDigest(t *testing.T) {
 	blob := []byte("0123456789abcdef")
-	full := []byte("0123456789abcdeX") // Right size, wrong content
-	f := &fullBlobFallback{source: &fullBlobOnlySource{blob: blob, full: full}, tmpDir: t.TempDir(), blobDigest: digest.FromBytes(blob), blobSize: int64(len(blob))}
+	served := []byte("0123456789abcdeX") // Right size, wrong content
+	f := &fullBlobFallback{source: &fullBlobOnlySource{blob: served}, tmpDir: t.TempDir(), blobDigest: digest.FromBytes(blob), blobSize: int64(len(blob))}
 	_, _, err := f.GetBlobAt([]ImageSourceChunk{{Offset: 2, Length: 2}})
 	assert.ErrorContains(t, err, "invalid blob digest")
 	assert.NoError(t, f.Close())

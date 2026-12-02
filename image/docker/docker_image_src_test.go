@@ -389,23 +389,19 @@ location = %q
 }
 
 func TestSplitHTTP200ResponseToPartial(t *testing.T) {
-	body := io.NopCloser(bytes.NewReader([]byte("123456789")))
-	defer body.Close()
-	streams := make(chan io.ReadCloser)
-	errs := make(chan error)
-	chunks := []private.ImageSourceChunk{
-		{Offset: 1, Length: 2},
-		{Offset: 4, Length: 1},
+	for _, c := range []struct {
+		length   uint64
+		expected []byte
+	}{
+		{4, []byte("1234")},
+		{math.MaxUint64, []byte("123456789")},
+	} {
+		body := io.NopCloser(bytes.NewReader([]byte("123456789")))
+		streams := make(chan io.ReadCloser)
+		errs := make(chan error)
+		go splitHTTP200ResponseToPartial(streams, errs, body, c.length)
+		verifyGetBlobAtOutput(t, streams, errs, []verifyGetBlobAtData{{c.expected, nil}, {nil, nil}})
 	}
-	go splitHTTP200ResponseToPartial(streams, errs, body, chunks)
-
-	expected := []verifyGetBlobAtData{
-		{[]byte("23"), nil},
-		{[]byte("5"), nil},
-		{[]byte(nil), nil},
-	}
-
-	verifyGetBlobAtOutput(t, streams, errs, expected)
 }
 
 func TestHandle206Response(t *testing.T) {

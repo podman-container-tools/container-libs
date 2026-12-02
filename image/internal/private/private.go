@@ -224,6 +224,8 @@ type BlobChunkAccessor interface {
 	// to read the next chunk.
 	// If the Length for the last chunk is set to math.MaxUint64, then it
 	// fully fetches the remaining data from the offset to the end of the blob.
+	//
+	// Callers should be prepared to handle BadPartialRequestError and FullBlobResponseError.
 	GetBlobAt(ctx context.Context, info types.BlobInfo, chunks []ImageSourceChunk) (chan io.ReadCloser, chan error, error)
 }
 
