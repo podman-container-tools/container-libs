@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -35,4 +36,39 @@ func TestLoadStoreOptions(t *testing.T) {
 
 	assert.Equal(t, "/run/"+strconv.Itoa(unshare.GetRootlessUID())+"/containers/storage", storageOpts.RunRoot)
 	assert.Equal(t, os.Getenv("HOME")+"/"+strconv.Itoa(unshare.GetRootlessUID())+"/containers/storage", storageOpts.GraphRoot)
+}
+
+func loadStoreOptionsFromConf(t *testing.T, conf string) (StoreOptions, error) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "storage.conf")
+	require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
+	t.Setenv(storageConfEnv, path)
+
+	return LoadStoreOptions(LoadOptions{})
+}
+
+func TestLoadStoreOptionsImageStoreEnvExpansion(t *testing.T) {
+	// expandEnvPath() resolves symlinks, so resolve the base directory up front
+	// and expect the cleaned path for the not yet existing sub directories.
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("CONTAINERS_TEST_STORAGE_DIR", baseDir)
+
+	t.Run("imagestore", func(t *testing.T) {
+		storageOpts, err := loadStoreOptionsFromConf(t, `[storage]
+imagestore = "$CONTAINERS_TEST_STORAGE_DIR/images/$UID"
+`)
+		require.NoError(t, err)
+
+		assert.Equal(t, filepath.Join(baseDir, "images", strconv.Itoa(unshare.GetRootlessUID())), storageOpts.ImageStore)
+	})
+
+	t.Run("imagestore equals graphroot", func(t *testing.T) {
+		_, err := loadStoreOptionsFromConf(t, `[storage]
+graphroot = "$CONTAINERS_TEST_STORAGE_DIR/storage"
+imagestore = "$CONTAINERS_TEST_STORAGE_DIR/storage"
+`)
+		require.ErrorContains(t, err, "must either be not set or be different than graphroot")
+	})
 }
