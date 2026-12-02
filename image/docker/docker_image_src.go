@@ -729,8 +729,10 @@ func (s *dockerImageSource) getBlobAtWithMirrorFallback(ctx context.Context, inf
 
 	if client, physRef, ok := s.retireStaleOverride(failedClient); ok {
 		streams, errs, err := tryGetBlobAt(ctx, client, physRef, info, chunks, headers, len(s.remainingSources) > 0)
-		if err == nil {
-			return streams, errs, nil
+		if err == nil || isFullBlobResponse(err) {
+			// Active override already points at this source; return success or bare
+			// FullBlobResponseError so the caller can fetch against the same source.
+			return streams, errs, err
 		}
 		s.retireCurrentOverride()
 	}
@@ -750,25 +752,34 @@ func (s *dockerImageSource) getBlobAtWithMirrorFallback(ctx context.Context, inf
 		}
 
 		streams, errs, err := tryGetBlobAt(ctx, fallbackEndpoint.client, fallbackEndpoint.ref, info, chunks, headers, len(s.remainingSources) > 0)
-		if err != nil {
-			fallbackEndpoint.client.Close()
-			logrus.Debugf("Accessing %q failed: %v", pullSource.Reference, err)
-			attempts = append(attempts, sourceAttempt{ref: pullSource.Reference, err: err})
-			if !isMirrorTransientError(err) && !isMirrorFallbackError(err) {
-				// non-transient errors are unlikely to be resolved by trying another source: stop probing further.
-				// break here to log the attempts and return originalErr below.
-				break
+		if err == nil || isFullBlobResponse(err) {
+			// Keep this source for later requests. On FullBlobResponseError return the bare
+			// error so fullBlobFallback can fetch offset-0 against it (do not wrap).
+			s.retireCurrentOverride()
+			s.mirrorOverride = &mirrorSource{client: fallbackEndpoint.client, ref: fallbackEndpoint.ref}
+			if err != nil {
+				logrus.Debugf("Partial blob fetch from fallback source %q returned full blob, switching to it for future requests", pullSource.Reference)
+			} else {
+				logrus.Debugf("Partial blob fetch succeeded from fallback source %q, switching to it for future requests", pullSource.Reference)
 			}
-			continue
+			return streams, errs, err
 		}
 
-		s.retireCurrentOverride()
-		s.mirrorOverride = &mirrorSource{client: fallbackEndpoint.client, ref: fallbackEndpoint.ref}
-		logrus.Debugf("Partial blob fetch succeeded from fallback source %q, switching to it for future requests", pullSource.Reference)
-
-		return streams, errs, nil
+		fallbackEndpoint.client.Close()
+		logrus.Debugf("Accessing %q failed: %v", pullSource.Reference, err)
+		attempts = append(attempts, sourceAttempt{ref: pullSource.Reference, err: err})
+		if !isMirrorTransientError(err) && !isMirrorFallbackError(err) {
+			// non-transient errors are unlikely to be resolved by trying another source: stop probing further.
+			// break here to log the attempts and return originalErr below.
+			break
+		}
 	}
 	return nil, nil, formatFallbackError(attempts, originalErr)
+}
+
+func isFullBlobResponse(err error) bool {
+	_, ok := errors.AsType[private.FullBlobResponseError](err)
+	return ok
 }
 
 // GetSignaturesWithFormat returns the image's signatures.  It may use a remote (= slow) service.
