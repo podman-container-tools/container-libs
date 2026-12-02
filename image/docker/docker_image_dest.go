@@ -474,6 +474,7 @@ func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, inst
 		if err != nil {
 			return err
 		}
+		d.manifestDigest = digest
 		refTail = digest.String()
 	} else if instanceDigest != nil {
 		// If the instanceDigest is provided, then use it as the refTail, because the reference,
