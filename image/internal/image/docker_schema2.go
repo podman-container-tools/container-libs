@@ -14,6 +14,7 @@ import (
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/iolimits"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/manifest"
@@ -213,7 +214,7 @@ func oci1DescriptorFromSchema2Descriptor(d manifest.Schema2Descriptor) imgspecv1
 // convertToManifestOCI1 returns a genericManifest implementation converted to imgspecv1.MediaTypeImageManifest.
 // It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema2 object.
-func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *EditedImageEdits, _ EditedImageInfo) (genericManifest, error) {
+func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	configOCI, err := m.OCIConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -223,10 +224,16 @@ func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *EditedIm
 		return nil, err
 	}
 
+	configDigestAlgorithm, err := info.Digests.Choose(digests.Situation{
+		Preexisting: m.m.ConfigDescriptor.Digest,
+	})
+	if err != nil {
+		return nil, err
+	}
 	config := imgspecv1.Descriptor{
 		MediaType: imgspecv1.MediaTypeImageConfig,
 		Size:      int64(len(configOCIBytes)),
-		Digest:    digest.FromBytes(configOCIBytes),
+		Digest:    configDigestAlgorithm.FromBytes(configOCIBytes),
 	}
 
 	layers := make([]imgspecv1.Descriptor, len(m.m.LayersDescriptors))

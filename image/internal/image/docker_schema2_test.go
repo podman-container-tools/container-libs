@@ -570,6 +570,29 @@ func TestConvertToManifestOCI(t *testing.T) {
 	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedConfig, "schema2-to-oci1-config.json")
 
+	// digests.Options are honored when converting the config
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Algorithm
+	}{
+		{digestsMustUse(t, digest.SHA512), digest.SHA512},
+		{digestsPrefer(t, digest.SHA512), digest.SHA512},
+		{digestsDefault(t, digest.SHA512), digest.SHA256}, // The algorithm from the existing digest is preferred.
+		{digestsMustUse(t, digest.SHA256), digest.SHA256},
+		{digestsPrefer(t, digest.SHA256), digest.SHA256},
+		{digestsDefault(t, digest.SHA256), digest.SHA256},
+		{digests.CanonicalDefault(), digest.SHA256},
+	} {
+		digestDestInfo := destInfo
+		digestDestInfo.Digests = c.digests
+		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
+		}, digestDestInfo)
+		require.NoError(t, err)
+
+		assert.Equal(t, c.expected, res.ConfigInfo().Digest.Algorithm(), c.digests)
+	}
+
 	// Conversion to OCI with encryption is possible.
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       layerInfosWithCryptoOperation(original.LayerInfos(), types.Encrypt),
