@@ -960,8 +960,12 @@ func GetStore(options types.StoreOptions) (Store, error) {
 		disableVolatile:     options.DisableVolatile,
 		transientStore:      options.TransientStore,
 
-		additionalUIDs: nil,
-		additionalGIDs: nil,
+		// These fields are explicitly initialized, although they have the default values and it seems
+		// unnecessary, because they are only used on Linux and this silences an “unused” warning.
+		additionalIDsSet: false,
+		additionalUIDs:   nil,
+		additionalGIDs:   nil,
+		additionalIDsErr: nil,
 	}
 	if err := s.load(); err != nil {
 		return nil, err
