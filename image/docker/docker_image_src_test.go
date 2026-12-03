@@ -23,6 +23,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/types"
 )
@@ -291,24 +292,116 @@ func TestDockerImageSourceGetBlobAt(t *testing.T) {
 	}
 }
 
+// TestGetBlobAtMirrorFallbackFullBlob: mirror fails Range with 503; primary ignores Range and
+// returns HTTP 200. Fallback must return a bare FullBlobResponseError and switch to primary so a
+// subsequent offset-0 GetBlobAt succeeds against primary (not the failed mirror).
+func TestGetBlobAtMirrorFallbackFullBlob(t *testing.T) {
+	blob := []byte("0123456789")
+	blobDigest := digest.FromBytes(blob)
+	blobPathRegex := regexp.MustCompile("^/v2/.*/blobs/" + regexp.QuoteMeta(blobDigest.String()) + "$")
+	manifestPathRegex := regexp.MustCompile("^/v2/.*/manifests/latest$")
+
+	handlePingOrManifest := func(rw http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/v2/" {
+			rw.WriteHeader(http.StatusOK)
+			return true
+		}
+		if r.Method == http.MethodGet && manifestPathRegex.MatchString(r.URL.Path) {
+			rw.WriteHeader(http.StatusOK)
+			return true
+		}
+		return false
+	}
+
+	mirrorBlobHits := 0
+	mirror := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if handlePingOrManifest(rw, r) {
+			return
+		}
+		if r.Method == http.MethodGet && blobPathRegex.MatchString(r.URL.Path) {
+			mirrorBlobHits++
+			rw.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		require.FailNowf(t, "Unexpected mirror request", "%v %v", r.Method, r.URL.Path)
+	}))
+	defer mirror.Close()
+
+	primaryBlobHits := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if handlePingOrManifest(rw, r) {
+			return
+		}
+		if r.Method == http.MethodGet && blobPathRegex.MatchString(r.URL.Path) {
+			primaryBlobHits++
+			_, err := rw.Write(blob) // ignore Range -> 200 full body
+			assert.NoError(t, err)
+			return
+		}
+		require.FailNowf(t, "Unexpected primary request", "%v %v", r.Method, r.URL.Path)
+	}))
+	defer primary.Close()
+
+	mirrorURL, err := url.Parse(mirror.URL)
+	require.NoError(t, err)
+	primaryURL, err := url.Parse(primary.URL)
+	require.NoError(t, err)
+
+	registriesConf := filepath.Join(t.TempDir(), "registries.conf")
+	err = os.WriteFile(registriesConf, fmt.Appendf(nil, `
+[[registry]]
+location = %q
+
+[[registry.mirror]]
+location = %q
+`, primaryURL.Host, mirrorURL.Host), 0o600)
+	require.NoError(t, err)
+
+	ref, err := ParseReference("//" + primaryURL.Host + "/busybox:latest")
+	require.NoError(t, err)
+	src, err := ref.NewImageSource(context.Background(), &types.SystemContext{
+		SystemRegistriesConfPath:    registriesConf,
+		DockerInsecureSkipTLSVerify: types.OptionalBoolTrue,
+	})
+	require.NoError(t, err)
+	defer src.Close()
+
+	srcPriv := src.(private.ImageSource)
+	info := types.BlobInfo{Digest: blobDigest, Size: int64(len(blob))}
+	partial := []private.ImageSourceChunk{{Offset: 2, Length: 3}}
+
+	_, _, err = srcPriv.GetBlobAt(context.Background(), info, partial)
+	require.Equal(t, private.FullBlobResponseError{}, err)
+	require.Greater(t, mirrorBlobHits, 0)
+	require.Equal(t, 1, primaryBlobHits)
+
+	dockerSrc, ok := src.(*dockerImageSource)
+	require.True(t, ok)
+	require.NotNil(t, dockerSrc.mirrorOverride)
+	assert.Equal(t, primaryURL.Host, reference.Domain(dockerSrc.mirrorOverride.ref.ref))
+
+	mirrorHitsAfterFallback := mirrorBlobHits
+	streams, errs, err := srcPriv.GetBlobAt(context.Background(), info, []private.ImageSourceChunk{{Offset: 0, Length: math.MaxUint64}})
+	require.NoError(t, err)
+	verifyGetBlobAtOutput(t, streams, errs, []verifyGetBlobAtData{{blob, nil}, {nil, nil}})
+	assert.Equal(t, 2, primaryBlobHits)
+	assert.Equal(t, mirrorHitsAfterFallback, mirrorBlobHits) // offset-0 must not hit the failed mirror again
+}
+
 func TestSplitHTTP200ResponseToPartial(t *testing.T) {
-	body := io.NopCloser(bytes.NewReader([]byte("123456789")))
-	defer body.Close()
-	streams := make(chan io.ReadCloser)
-	errs := make(chan error)
-	chunks := []private.ImageSourceChunk{
-		{Offset: 1, Length: 2},
-		{Offset: 4, Length: 1},
+	for _, c := range []struct {
+		length   uint64
+		expected []byte
+	}{
+		{4, []byte("1234")},
+		{math.MaxUint64, []byte("123456789")},
+	} {
+		body := io.NopCloser(bytes.NewReader([]byte("123456789")))
+		streams := make(chan io.ReadCloser)
+		errs := make(chan error)
+		go splitHTTP200ResponseToPartial(streams, errs, body, c.length)
+		verifyGetBlobAtOutput(t, streams, errs, []verifyGetBlobAtData{{c.expected, nil}, {nil, nil}})
 	}
-	go splitHTTP200ResponseToPartial(streams, errs, body, chunks)
-
-	expected := []verifyGetBlobAtData{
-		{[]byte("23"), nil},
-		{[]byte("5"), nil},
-		{[]byte(nil), nil},
-	}
-
-	verifyGetBlobAtOutput(t, streams, errs, expected)
 }
 
 func TestHandle206Response(t *testing.T) {
