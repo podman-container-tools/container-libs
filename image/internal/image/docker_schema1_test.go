@@ -464,6 +464,29 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedConfig, "schema1-to-schema2-config.json")
 
+	// digests.Options are honored when creating the config
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Algorithm
+	}{
+		{digestsMustUse(t, digest.SHA512), digest.SHA512},
+		{digestsPrefer(t, digest.SHA512), digest.SHA512},
+		{digestsDefault(t, digest.SHA512), digest.SHA512},
+		{digestsMustUse(t, digest.SHA256), digest.SHA256},
+		{digestsPrefer(t, digest.SHA256), digest.SHA256},
+		{digestsDefault(t, digest.SHA256), digest.SHA256},
+		{digests.CanonicalDefault(), digest.SHA256},
+	} {
+		digestDestInfo := schema1FixtureInfo
+		digestDestInfo.Digests = c.digests
+		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: manifest.DockerV2Schema2MediaType,
+		}, digestDestInfo)
+		require.NoError(t, err)
+
+		assert.Equal(t, c.expected, res.ConfigInfo().Digest.Algorithm(), c.digests)
+	}
+
 	// Conversion to schema2 together with changing LayerInfos works as expected (which requires
 	// handling schema1 throwaway layers):
 	// Use the recorded result of converting the schema2 fixture to schema1, because that one
@@ -548,6 +571,29 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	convertedConfig, err := res.ConfigBlob(context.Background())
 	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedConfig, "schema1-to-oci1-config.json")
+
+	// digests.Options are honored when creating the config
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Algorithm
+	}{
+		{digestsMustUse(t, digest.SHA512), digest.SHA512},
+		{digestsPrefer(t, digest.SHA512), digest.SHA512},
+		{digestsDefault(t, digest.SHA512), digest.SHA512},
+		{digestsMustUse(t, digest.SHA256), digest.SHA256},
+		{digestsPrefer(t, digest.SHA256), digest.SHA256},
+		{digestsDefault(t, digest.SHA256), digest.SHA256},
+		{digests.CanonicalDefault(), digest.SHA256},
+	} {
+		digestDestInfo := schema1FixtureInfo
+		digestDestInfo.Digests = c.digests
+		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: manifest.DockerV2Schema2MediaType,
+		}, digestDestInfo)
+		require.NoError(t, err)
+
+		assert.Equal(t, c.expected, res.ConfigInfo().Digest.Algorithm(), c.digests)
+	}
 
 	// Conversion to OCI together with changing LayerInfos works as expected (which requires
 	// handling schema1 throwaway layers):
