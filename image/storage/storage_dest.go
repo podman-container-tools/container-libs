@@ -1078,7 +1078,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		}
 	}
 
-	id := layerID(parentLayer, trusted)
+	id := legacyChainID(parentLayer, trusted)
 
 	if layer, err2 := s.imageRef.transport.store.Layer(id); layer != nil && err2 == nil {
 		// There's already a layer that should have the right contents, just reuse it.
@@ -1097,8 +1097,35 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	return false, nil
 }
 
-// layerID computes a layer (“chain”) ID for (a possibly-empty parentID, trusted)
-func layerID(parentID string, trusted trustedLayerIdentityData) string {
+// layerIdentityDigest returns the deterministic content identity of (trusted),
+// used together with the parent layer to reuse an existing record.
+func layerIdentityDigest(trusted trustedLayerIdentityData) digest.Digest {
+	if trusted.layerIdentifiedByTOC {
+		return matchingDigestForTOC(trusted.tocDigest)
+	}
+	return matchingDigestForUncompressed(trusted.diffID)
+}
+
+// matchingDigestForUncompressed returns the domain-separated identity of an
+// uncompressed layer digest.
+func matchingDigestForUncompressed(d digest.Digest) digest.Digest {
+	if d == "" {
+		return ""
+	}
+	return d.Algorithm().FromString("uncompressed:" + d.String())
+}
+
+// matchingDigestForTOC returns the domain-separated identity of a TOC digest.
+func matchingDigestForTOC(d digest.Digest) digest.Digest {
+	if d == "" {
+		return ""
+	}
+	return d.Algorithm().FromString("TOC:" + d.String())
+}
+
+// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty parentID, trusted).
+// It is still used to preserve SHA-256 layer IDs and to find records created by older versions.
+func legacyChainID(parentID string, trusted trustedLayerIdentityData) string {
 	var component string
 	mustHash := false
 	if trusted.layerIdentifiedByTOC {

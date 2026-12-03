@@ -86,7 +86,7 @@ func TestLayerID(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		res := layerID(c.parentID, trustedLayerIdentityData{
+		res := legacyChainID(c.parentID, trustedLayerIdentityData{
 			layerIdentifiedByTOC: c.identifiedByTOC,
 			diffID:               diffID,
 			tocDigest:            tocDigest,
@@ -94,7 +94,7 @@ func TestLayerID(t *testing.T) {
 		})
 		assert.Equal(t, c.expected, res)
 		// blobDigest does not affect the layer ID
-		res = layerID(c.parentID, trustedLayerIdentityData{
+		res = legacyChainID(c.parentID, trustedLayerIdentityData{
 			layerIdentifiedByTOC: c.identifiedByTOC,
 			diffID:               diffID,
 			tocDigest:            tocDigest,
