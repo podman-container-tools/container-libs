@@ -406,6 +406,13 @@ type Store interface {
 	// specified TOC digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
 
+	// LayersWithParentAndMatchingDigest returns a slice of the layers with the
+	// specified parent ID and MatchingDigest value recorded for them.
+	LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error)
+
+	// SetLayerMatchingDigest sets the MatchingDigest value recorded for a layer.
+	SetLayerMatchingDigest(id string, d digest.Digest) error
+
 	// LayerSize returns a cached approximation of the layer's size, or -1
 	// if we don't have a value on hand.
 	LayerSize(id string) (int64, error)
@@ -705,6 +712,10 @@ type LayerOptions struct {
 	// and reliably known by the caller.
 	// Use the default "" if this fields is not applicable or the value is not known.
 	UncompressedDigest digest.Digest
+	// MatchingDigest, if set, is a deterministic value identifying the layer
+	// by its content and identification mechanism (uncompressed contents or
+	// TOC), used together with the layer's parent to reuse an existing record.
+	MatchingDigest digest.Digest
 	// True is the layer info can be treated as volatile
 	Volatile bool
 	// BigData is a set of items which should be stored with the layer.
@@ -3479,6 +3490,42 @@ func (s *store) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 		return nil, fmt.Errorf("looking for TOC matching digest %q: %w", d, err)
 	}
 	return s.layersByMappedDigest(func(r roLayerStore, d digest.Digest) ([]Layer, error) { return r.LayersByTOCDigest(d) }, d)
+}
+
+func (s *store) LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error) {
+	if err := d.Validate(); err != nil {
+		return nil, fmt.Errorf("looking for layers with parent %q matching digest %q: %w", parent, d, err)
+	}
+	var layers []Layer
+	if _, _, err := readAllLayerStores(s, func(store roLayerStore) (struct{}, bool, error) {
+		storeLayers, err := store.LayersWithParentAndMatchingDigest(parent, d)
+		if err != nil {
+			if !errors.Is(err, ErrLayerUnknown) {
+				return struct{}{}, true, err
+			}
+			return struct{}{}, false, nil
+		}
+		layers = append(layers, storeLayers...)
+		return struct{}{}, false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(layers) == 0 {
+		return nil, ErrLayerUnknown
+	}
+	return layers, nil
+}
+
+func (s *store) SetLayerMatchingDigest(id string, d digest.Digest) error {
+	if d != "" {
+		if err := d.Validate(); err != nil {
+			return fmt.Errorf("setting matching digest of layer %q: %w", id, err)
+		}
+	}
+	_, err := writeToLayerStore(s, func(store rwLayerStore) (struct{}, error) {
+		return struct{}{}, store.SetLayerMatchingDigest(id, d)
+	})
+	return err
 }
 
 func (s *store) LayerSize(id string) (int64, error) {

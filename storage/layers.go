@@ -146,6 +146,12 @@ type Layer struct {
 	// It serves as an alternative reference under these specific conditions.
 	TOCDigest digest.Digest `json:"toc-digest,omitempty"`
 
+	// MatchingDigest, if set, is a deterministic value identifying the layer
+	// by its content and identification mechanism (uncompressed contents or
+	// TOC). Together with Parent, it is used to decide whether a newly-created
+	// layer is "the same" as an existing record, independently of ID.
+	MatchingDigest digest.Digest `json:"matching-digest,omitempty"`
+
 	// UncompressedSize is the length of the blob that was last passed to
 	// ApplyDiff() or create(), after we decompressed it.
 	//
@@ -331,6 +337,10 @@ type roLayerStore interface {
 	// specified uncompressed digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
 
+	// LayersWithParentAndMatchingDigest returns a slice of the layers with
+	// the specified parent ID and MatchingDigest value recorded for them.
+	LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error)
+
 	// Layers returns a slice of the known layers.
 	Layers() ([]Layer, error)
 }
@@ -363,6 +373,9 @@ type rwLayerStore interface {
 
 	// updateNames modifies names associated with a layer based on (op, names).
 	updateNames(id string, names []string, op updateNameOperation) error
+
+	// SetLayerMatchingDigest sets the MatchingDigest value recorded for a layer.
+	SetLayerMatchingDigest(id string, d digest.Digest) error
 
 	// deleteWhileHoldingLock deletes a layer with the specified name or ID.
 	deleteWhileHoldingLock(id string) error
@@ -496,6 +509,13 @@ func newMultipleLockFile(l ...*lockfile.LockFile) *multipleLockFile {
 	return &multipleLockFile{lockfiles: l}
 }
 
+// layerLookupKey is the key of the layer reuse index: a layer is identified
+// by its parent's ID and its MatchingDigest.
+type layerLookupKey struct {
+	parent   string
+	matching digest.Digest
+}
+
 type layerStore struct {
 	// The following fields are only set when constructing layerStore, and must never be modified afterwards.
 	// They are safe to access without any other locking.
@@ -518,6 +538,7 @@ type layerStore struct {
 	bycompressedsum     map[digest.Digest][]string
 	byuncompressedsum   map[digest.Digest][]string
 	bytocsum            map[digest.Digest][]string
+	bymatchingdigest    map[layerLookupKey][]string
 	layerspathsModified [numLayerLocationIndex]time.Time
 
 	// FIXME: This field is only set when constructing layerStore, but locking rules of the driver
@@ -540,6 +561,7 @@ func copyLayer(l *Layer) *Layer {
 		UncompressedDigest: l.UncompressedDigest,
 		UncompressedSize:   l.UncompressedSize,
 		TOCDigest:          l.TOCDigest,
+		MatchingDigest:     l.MatchingDigest,
 		CompressionType:    l.CompressionType,
 		ReadOnly:           l.ReadOnly,
 		location:           l.location,
@@ -979,6 +1001,7 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 	compressedsums := make(map[digest.Digest][]string)
 	uncompressedsums := make(map[digest.Digest][]string)
 	tocsums := make(map[digest.Digest][]string)
+	matchingdigests := make(map[layerLookupKey][]string)
 	var errorToResolveBySaving error // == nil; if there are multiple errors, this is one of them.
 	if r.lockfile.IsReadWrite() {
 		selinux.ClearLabels()
@@ -1001,6 +1024,10 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 		}
 		if layer.TOCDigest != "" {
 			tocsums[layer.TOCDigest] = append(tocsums[layer.TOCDigest], layer.ID)
+		}
+		if layer.MatchingDigest != "" {
+			key := layerLookupKey{parent: layer.Parent, matching: layer.MatchingDigest}
+			matchingdigests[key] = append(matchingdigests[key], layer.ID)
 		}
 		if layer.MountLabel != "" {
 			if err := selinux.ReserveLabelV2(layer.MountLabel); err != nil && !errors.Is(err, selinux.ErrMCSAlreadyExists) {
@@ -1032,6 +1059,7 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 	r.bycompressedsum = compressedsums
 	r.byuncompressedsum = uncompressedsums
 	r.bytocsum = tocsums
+	r.bymatchingdigest = matchingdigests
 
 	// Load and merge information about which layers are mounted, and where.
 	if r.lockfile.IsReadWrite() {
@@ -1501,6 +1529,10 @@ func (r *layerStore) PutAdditionalLayer(id string, parentLayer *Layer, names []s
 	if layer.TOCDigest != "" {
 		r.bytocsum[layer.TOCDigest] = append(r.bytocsum[layer.TOCDigest], layer.ID)
 	}
+	if layer.MatchingDigest != "" {
+		key := layerLookupKey{parent: layer.Parent, matching: layer.MatchingDigest}
+		r.bymatchingdigest[key] = append(r.bymatchingdigest[key], layer.ID)
+	}
 	if err := r.saveFor(layer, true); err != nil {
 		if e := r.deleteWhileHoldingLock(layer.ID); e != nil {
 			logrus.Errorf("While recovering from a failure to save layers, error deleting layer %#v: %v", id, e)
@@ -1618,6 +1650,7 @@ func (r *layerStore) create(id string, parentLayer *Layer, names []string, mount
 		CompressedSize:     templateCompressedSize,
 		UncompressedDigest: templateUncompressedDigest,
 		TOCDigest:          templateTOCDigest,
+		MatchingDigest:     moreOptions.MatchingDigest,
 		UncompressedSize:   templateUncompressedSize,
 		CompressionType:    templateCompressionType,
 		UIDs:               templateUIDs,
@@ -1764,6 +1797,11 @@ func (r *layerStore) create(id string, parentLayer *Layer, names []string, mount
 		if layer.TOCDigest != "" {
 			r.bytocsum[layer.TOCDigest] = append(r.bytocsum[layer.TOCDigest], layer.ID)
 		}
+	}
+
+	if layer.MatchingDigest != "" {
+		key := layerLookupKey{parent: layer.Parent, matching: layer.MatchingDigest}
+		r.bymatchingdigest[key] = append(r.bymatchingdigest[key], layer.ID)
 	}
 
 	delete(layer.Flags, incompleteFlag)
@@ -2171,7 +2209,7 @@ func (r *layerStore) internalDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 	if layer.MountPoint != "" {
 		delete(r.bymount, layer.MountPoint)
 	}
-	r.deleteInDigestMap(id)
+	r.deleteInDigestMap(layer)
 	r.layers = slices.DeleteFunc(r.layers, func(candidate *Layer) bool {
 		return candidate.ID == id
 	})
@@ -2184,7 +2222,8 @@ func (r *layerStore) internalDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 }
 
 // Requires startWriting.
-func (r *layerStore) deleteInDigestMap(id string) {
+func (r *layerStore) deleteInDigestMap(layer *Layer) {
+	id := layer.ID
 	for digest, layers := range r.bycompressedsum {
 		if i := slices.Index(layers, id); i != -1 {
 			layers = slices.Delete(layers, i, i+1)
@@ -2195,6 +2234,19 @@ func (r *layerStore) deleteInDigestMap(id string) {
 		if i := slices.Index(layers, id); i != -1 {
 			layers = slices.Delete(layers, i, i+1)
 			r.byuncompressedsum[digest] = layers
+		}
+	}
+	if layer.MatchingDigest != "" {
+		key := layerLookupKey{parent: layer.Parent, matching: layer.MatchingDigest}
+		if ids, ok := r.bymatchingdigest[key]; ok {
+			if i := slices.Index(ids, id); i != -1 {
+				ids = slices.Delete(ids, i, i+1)
+				if len(ids) == 0 {
+					delete(r.bymatchingdigest, key)
+				} else {
+					r.bymatchingdigest[key] = ids
+				}
+			}
 		}
 	}
 }
@@ -3084,6 +3136,49 @@ func (r *layerStore) LayersByUncompressedDigest(d digest.Digest) ([]Layer, error
 // Requires startReading or startWriting.
 func (r *layerStore) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 	return r.layersByDigestMap(r.bytocsum, d)
+}
+
+// Requires startReading or startWriting.
+func (r *layerStore) LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error) {
+	var layers []Layer
+	for _, layerID := range r.bymatchingdigest[layerLookupKey{parent: parent, matching: d}] {
+		layer, ok := r.lookup(layerID)
+		if !ok {
+			return nil, ErrLayerUnknown
+		}
+		layers = append(layers, *copyLayer(layer))
+	}
+	return layers, nil
+}
+
+// Requires startWriting.
+func (r *layerStore) SetLayerMatchingDigest(id string, d digest.Digest) error {
+	layer, ok := r.lookup(id)
+	if !ok {
+		return ErrLayerUnknown
+	}
+	if layer.MatchingDigest == d {
+		return nil
+	}
+	if layer.MatchingDigest != "" {
+		oldKey := layerLookupKey{parent: layer.Parent, matching: layer.MatchingDigest}
+		if ids, ok := r.bymatchingdigest[oldKey]; ok {
+			if i := slices.Index(ids, layer.ID); i != -1 {
+				ids = slices.Delete(ids, i, i+1)
+				if len(ids) == 0 {
+					delete(r.bymatchingdigest, oldKey)
+				} else {
+					r.bymatchingdigest[oldKey] = ids
+				}
+			}
+		}
+	}
+	layer.MatchingDigest = d
+	if d != "" {
+		key := layerLookupKey{parent: layer.Parent, matching: d}
+		r.bymatchingdigest[key] = append(r.bymatchingdigest[key], layer.ID)
+	}
+	return r.saveFor(layer, false)
 }
 
 // Requires startWriting.
