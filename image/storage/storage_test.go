@@ -600,9 +600,9 @@ func TestImageMatching(t *testing.T) {
 
 	// Committing content which is already present must reuse the existing image,
 	// even though its ID is not derived from the content any more.
-	layer := makeLayer(t, archive.Gzip)
-	config := configForLayers(t, []testBlob{layer})
-	createImage(t, ref, cache, []testBlob{layer}, &config)
+	layers := []testBlob{makeLayer(t, archive.Gzip)}
+	config := configForLayers(t, layers)
+	createImage(t, ref, cache, layers, &config)
 	images, err := st.Images()
 	require.NoError(t, err)
 	require.Len(t, images, 1)
@@ -610,15 +610,25 @@ func TestImageMatching(t *testing.T) {
 	assert.Equal(t, config.uncompressedDigest, images[0].MatchingDigest)
 	assert.NotEqual(t, config.uncompressedDigest.Encoded(), firstID, "image ID should not be derived from the image contents")
 
+	// SHA-256 layers keep the historical chain ID and are found by (parent, DiffID).
+	topLayer, err := st.Layer(images[0].TopLayer)
+	require.NoError(t, err)
+	assert.Equal(t, layers[0].uncompressedDigest.Encoded(), topLayer.ID)
+	foundLayers, err := st.LayersByParentAndUncompressedDigest("", layers[0].uncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, foundLayers, 1)
+	assert.Equal(t, topLayer.ID, foundLayers[0].ID)
+
 	// Re-committing, including under a different name, reuses the same image.
-	createImage(t, ref, cache, []testBlob{layer}, &config)
+	createImage(t, ref, cache, layers, &config)
 	otherRef, err := Transport.ParseReference("other")
 	require.NoError(t, err)
-	createImage(t, otherRef, cache, []testBlob{layer}, &config)
+	createImage(t, otherRef, cache, layers, &config)
 	images, err = st.Images()
 	require.NoError(t, err)
 	require.Len(t, images, 1)
 	assert.Equal(t, firstID, images[0].ID)
+	assert.Equal(t, topLayer.ID, images[0].TopLayer)
 
 	// Content which differs must still create a new image.
 	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Gzip)}, nil)
