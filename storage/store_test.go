@@ -629,3 +629,76 @@ func TestStoreDelete(t *testing.T) {
 
 	store.Free()
 }
+
+func TestLayerMatchingDigest(t *testing.T) {
+	store := newTestStore(t, StoreOptions{})
+	defer func() {
+		_, _ = store.Shutdown(false)
+	}()
+
+	rootMatching := digest.Canonical.FromString("uncompressed:sha256:root")
+	root, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{MatchingDigest: rootMatching}, nil)
+	require.NoError(t, err)
+
+	layers, err := store.LayersWithParentAndMatchingDigest("", rootMatching)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, root.ID, layers[0].ID)
+	assert.Equal(t, rootMatching, layers[0].MatchingDigest)
+
+	childMatching := digest.Canonical.FromString("uncompressed:sha256:child")
+	child, _, err := store.PutLayer("", root.ID, nil, "", false, &LayerOptions{MatchingDigest: childMatching}, nil)
+	require.NoError(t, err)
+
+	// The same identity under a different parent is a separate record.
+	otherParent, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	require.NoError(t, err)
+	other, _, err := store.PutLayer("", otherParent.ID, nil, "", false, &LayerOptions{MatchingDigest: childMatching}, nil)
+	require.NoError(t, err)
+
+	layers, err = store.LayersWithParentAndMatchingDigest(root.ID, childMatching)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, child.ID, layers[0].ID)
+
+	layers, err = store.LayersWithParentAndMatchingDigest(otherParent.ID, childMatching)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, other.ID, layers[0].ID)
+
+	// A record without an identity can be backfilled and then found by the index.
+	backfill, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	require.NoError(t, err)
+	backfillMatching := digest.Canonical.FromString("uncompressed:sha256:backfill")
+	require.NoError(t, store.SetLayerMatchingDigest(backfill.ID, backfillMatching))
+
+	layers, err = store.LayersWithParentAndMatchingDigest("", backfillMatching)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, backfill.ID, layers[0].ID)
+
+	// Deleting a record removes it from the index.
+	require.NoError(t, store.DeleteLayer(child.ID))
+	_, err = store.LayersWithParentAndMatchingDigest(root.ID, childMatching)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// Reopen the store to exercise loading the index from layers.json.
+	graphRoot, runRoot, driver := store.GraphRoot(), store.RunRoot(), store.GraphDriverName()
+	uidMap, gidMap := store.UIDMap(), store.GIDMap()
+	_, err = store.Shutdown(false)
+	require.NoError(t, err)
+	store, err = GetStore(StoreOptions{
+		GraphRoot:          graphRoot,
+		RunRoot:            runRoot,
+		GraphDriverName:    driver,
+		GraphDriverOptions: []string{},
+		UIDMap:             uidMap,
+		GIDMap:             gidMap,
+	})
+	require.NoError(t, err)
+
+	layers, err = store.LayersWithParentAndMatchingDigest("", rootMatching)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, root.ID, layers[0].ID)
+}
