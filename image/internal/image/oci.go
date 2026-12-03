@@ -185,8 +185,8 @@ func schema2DescriptorFromOCI1Descriptor(d imgspecv1.Descriptor) manifest.Schema
 // convertToManifestSchema2Generic returns a genericManifest implementation converted to manifest.DockerV2Schema2MediaType.
 // It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestOCI1 object.
-func (m *manifestOCI1) convertToManifestSchema2Generic(ctx context.Context, edits *EditedImageEdits, _ EditedImageInfo) (genericManifest, error) {
-	return m.convertToManifestSchema2(edits)
+func (m *manifestOCI1) convertToManifestSchema2Generic(ctx context.Context, edits *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
+	return m.convertToManifestSchema2(edits, info)
 }
 
 // layerEditsOfOCIOnlyFeatures checks if edits requires some layer edits to be done before converting to a Docker format.
@@ -237,7 +237,7 @@ func (m *manifestOCI1) layerEditsOfOCIOnlyFeatures(edits *EditedImageEdits) ([]t
 // convertToManifestSchema2 returns a genericManifest implementation converted to manifest.DockerV2Schema2MediaType.
 // It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestOCI1 object.
-func (m *manifestOCI1) convertToManifestSchema2(edits *EditedImageEdits) (*manifestSchema2, error) {
+func (m *manifestOCI1) convertToManifestSchema2(edits *EditedImageEdits, info EditedImageInfo) (*manifestSchema2, error) {
 	if m.m.Config.MediaType != imgspecv1.MediaTypeImageConfig {
 		return nil, internalManifest.NewNonImageArtifactError(&m.m.Manifest)
 	}
@@ -304,7 +304,7 @@ func (m *manifestOCI1) convertToManifestSchema1(ctx context.Context, edits *Edit
 	}
 
 	// We can't directly convert images to V1, but we can transitively convert via a V2 image
-	m2, err := m.convertToManifestSchema2(edits)
+	m2, err := m.convertToManifestSchema2(edits, info)
 	if err != nil {
 		return nil, err
 	}

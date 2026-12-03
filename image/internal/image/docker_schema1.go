@@ -9,6 +9,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/types"
 )
@@ -58,7 +59,9 @@ func (m *manifestSchema1) ConfigBlob(context.Context) ([]byte, error) {
 // layers in the resulting configuration isn't guaranteed to be returned to due how
 // old image manifests work (docker v2s1 especially).
 func (m *manifestSchema1) OCIConfig(ctx context.Context) (*imgspecv1.Image, error) {
-	v2s2, err := m.convertToManifestSchema2(&EditedImageEdits{}, EditedImageInfo{})
+	v2s2, err := m.convertToManifestSchema2(&EditedImageEdits{}, EditedImageInfo{
+		Digests: digests.CanonicalDefault(), // We will not use the created config digest.
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -213,10 +216,14 @@ func (m *manifestSchema1) convertToManifestSchema2(edits *EditedImageEdits, info
 	if err != nil {
 		return nil, err
 	}
+	configDigestAlgorithm, err := info.Digests.Choose(digests.Situation{})
+	if err != nil {
+		return nil, err
+	}
 	configDescriptor := manifest.Schema2Descriptor{
 		MediaType: manifest.DockerV2Schema2ConfigMediaType,
 		Size:      int64(len(configJSON)),
-		Digest:    digest.FromBytes(configJSON),
+		Digest:    configDigestAlgorithm.FromBytes(configJSON),
 	}
 
 	if edits.LayerInfos != nil {
