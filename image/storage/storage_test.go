@@ -630,6 +630,50 @@ func TestDuplicateName(t *testing.T) {
 	assert.Equal(t, legacyID, images[0].ID)
 }
 
+func TestLayerIdentityLookup(t *testing.T) {
+	ensureTestCanCreateImages(t)
+
+	st := newStore(t)
+	cache := memory.New()
+
+	ref, err := Transport.ParseReference("multi-layer")
+	require.NoError(t, err)
+
+	layer1 := makeLayer(t, archive.Gzip)
+	layer2 := makeLayer(t, archive.Gzip)
+	config := configForLayers(t, []testBlob{layer1, layer2})
+	createImage(t, ref, cache, []testBlob{layer1, layer2}, &config)
+
+	images, err := st.Images()
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+
+	top, err := st.Layer(images[0].TopLayer)
+	require.NoError(t, err)
+	require.NotEmpty(t, top.Parent)
+
+	rootLayers, err := st.LayersWithParentAndUncompressedDigest("", layer1.uncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, rootLayers, 1)
+	assert.Equal(t, top.Parent, rootLayers[0].ID)
+
+	childLayers, err := st.LayersWithParentAndUncompressedDigest(rootLayers[0].ID, layer2.uncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, childLayers, 1)
+	assert.Equal(t, top.ID, childLayers[0].ID)
+
+	// TOC and uncompressed identities are separate universes.
+	_, err = st.LayersWithParentAndTOCDigest(rootLayers[0].ID, layer2.uncompressedDigest)
+	assert.ErrorIs(t, err, storage.ErrLayerUnknown)
+
+	// Re-pulling the same content reuses both records.
+	createImage(t, ref, cache, []testBlob{layer1, layer2}, &config)
+	images, err = st.Images()
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	assert.Equal(t, top.ID, images[0].TopLayer)
+}
+
 func TestDuplicateID(t *testing.T) {
 	ensureTestCanCreateImages(t)
 
