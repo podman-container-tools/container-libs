@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"archive/tar"
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -630,59 +632,98 @@ func TestStoreDelete(t *testing.T) {
 	store.Free()
 }
 
-func TestLayerMatchingDigest(t *testing.T) {
+func TestLayerParentDigest(t *testing.T) {
 	store := newTestStore(t, StoreOptions{})
 	defer func() {
 		_, _ = store.Shutdown(false)
 	}()
 
-	rootMatching := digest.Canonical.FromString("uncompressed:sha256:root")
-	root, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{MatchingDigest: rootMatching}, nil)
+	rootDiffID := digest.Canonical.FromString("root contents")
+	root, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{UncompressedDigest: rootDiffID}, nil)
 	require.NoError(t, err)
 
-	layers, err := store.LayersWithParentAndMatchingDigest("", rootMatching)
+	layers, err := store.LayersWithParentAndUncompressedDigest("", rootDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, root.ID, layers[0].ID)
-	assert.Equal(t, rootMatching, layers[0].MatchingDigest)
+	assert.Equal(t, rootDiffID, layers[0].UncompressedDigest)
 
-	childMatching := digest.Canonical.FromString("uncompressed:sha256:child")
-	child, _, err := store.PutLayer("", root.ID, nil, "", false, &LayerOptions{MatchingDigest: childMatching}, nil)
+	childDiffID := digest.Canonical.FromString("child contents")
+	child, _, err := store.PutLayer("", root.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
 	require.NoError(t, err)
 
-	// The same identity under a different parent is a separate record.
+	// The same digest under a different parent is a separate record.
 	otherParent, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
 	require.NoError(t, err)
-	other, _, err := store.PutLayer("", otherParent.ID, nil, "", false, &LayerOptions{MatchingDigest: childMatching}, nil)
+	other, _, err := store.PutLayer("", otherParent.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
 	require.NoError(t, err)
 
-	layers, err = store.LayersWithParentAndMatchingDigest(root.ID, childMatching)
+	layers, err = store.LayersWithParentAndUncompressedDigest(root.ID, childDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, child.ID, layers[0].ID)
 
-	layers, err = store.LayersWithParentAndMatchingDigest(otherParent.ID, childMatching)
+	layers, err = store.LayersWithParentAndUncompressedDigest(otherParent.ID, childDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, other.ID, layers[0].ID)
 
-	// A record without an identity can be backfilled and then found by the index.
-	backfill, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	// TOC and uncompressed identities are separate universes.
+	tocDigest := digest.Canonical.FromString("toc contents")
+	tocLayer, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{TOCDigest: tocDigest}, nil)
 	require.NoError(t, err)
-	backfillMatching := digest.Canonical.FromString("uncompressed:sha256:backfill")
-	require.NoError(t, store.SetLayerMatchingDigest(backfill.ID, backfillMatching))
-
-	layers, err = store.LayersWithParentAndMatchingDigest("", backfillMatching)
+	layers, err = store.LayersWithParentAndTOCDigest("", tocDigest)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
-	assert.Equal(t, backfill.ID, layers[0].ID)
+	assert.Equal(t, tocLayer.ID, layers[0].ID)
+	_, err = store.LayersWithParentAndUncompressedDigest("", tocDigest)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// A layer created without a digest is not found.
+	anonymous, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	require.NoError(t, err)
+	_, err = store.LayersWithParentAndUncompressedDigest("", digest.Canonical.FromString("missing"))
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// A digest learned while applying a diff is indexed.
+	makeTar := func(content string) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: "file", Mode: 0o644, Size: int64(len(content))}))
+		_, err := tw.Write([]byte(content))
+		require.NoError(t, err)
+		require.NoError(t, tw.Close())
+		return buf.Bytes()
+	}
+	_, err = store.ApplyDiff(anonymous.ID, bytes.NewReader(makeTar("first")))
+	require.NoError(t, err)
+	updated, err := store.Layer(anonymous.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, updated.UncompressedDigest)
+	layers, err = store.LayersWithParentAndUncompressedDigest("", updated.UncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	assert.Equal(t, anonymous.ID, layers[0].ID)
+
+	// A changed digest removes the old index entry and adds the new one.
+	oldDigest := updated.UncompressedDigest
+	_, err = store.ApplyDiff(anonymous.ID, bytes.NewReader(makeTar("second")))
+	require.NoError(t, err)
+	updated, err = store.Layer(anonymous.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, oldDigest, updated.UncompressedDigest)
+	_, err = store.LayersWithParentAndUncompressedDigest("", oldDigest)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+	layers, err = store.LayersWithParentAndUncompressedDigest("", updated.UncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
 
 	// Deleting a record removes it from the index.
 	require.NoError(t, store.DeleteLayer(child.ID))
-	_, err = store.LayersWithParentAndMatchingDigest(root.ID, childMatching)
+	_, err = store.LayersWithParentAndUncompressedDigest(root.ID, childDiffID)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 
-	// Reopen the store to exercise loading the index from layers.json.
+	// Reopen the store to exercise loading the indexes from layers.json.
 	graphRoot, runRoot, driver := store.GraphRoot(), store.RunRoot(), store.GraphDriverName()
 	uidMap, gidMap := store.UIDMap(), store.GIDMap()
 	_, err = store.Shutdown(false)
@@ -697,7 +738,7 @@ func TestLayerMatchingDigest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	layers, err = store.LayersWithParentAndMatchingDigest("", rootMatching)
+	layers, err = store.LayersWithParentAndUncompressedDigest("", rootDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, root.ID, layers[0].ID)

@@ -212,11 +212,26 @@ type Store interface {
 	// optionally having the specified ID (one will be assigned if none is
 	// specified), with the specified layer (or no layer) as its parent,
 	// and with optional names.  (The writeable flag is ignored.)
+	//
+	// CreateLayer records no contents: the new layer has no
+	// UncompressedDigest or TOCDigest, so it cannot be found by
+	// LayersWithParentAndUncompressedDigest or LayersWithParentAndTOCDigest
+	// and is not reused by content. This is appropriate for writable container
+	// layers. To create a reusable image layer, use PutLayer or
+	// ApplyStagedLayer with the contents, or set the digest in options.
 	CreateLayer(id, parent string, names []string, mountLabel string, writeable bool, options *LayerOptions) (*Layer, error)
 
 	// PutLayer combines the functions of CreateLayer and ApplyDiff,
 	// marking the layer for automatic removal if applying the diff fails
 	// for any reason.
+	//
+	// The layer's reuse identity is options.UncompressedDigest, or
+	// options.TOCDigest for a layer identified by a chunked table of contents;
+	// the ID is not used for reuse. If UncompressedDigest is empty and a diff
+	// is provided, c/storage computes it. TOCDigest cannot be derived from the
+	// diff and must be supplied. A layer recorded without either digest is not
+	// returned by LayersWithParentAnd*Digest and is not deduplicated. A
+	// supplied digest is trusted and must match the contents.
 	//
 	// Note that we do some of this work in a child process.  The calling
 	// process's main() function needs to import our pkg/reexec package and
@@ -386,6 +401,11 @@ type Store interface {
 	// ApplyStagedLayer combines the functions of creating a layer and using the staging
 	// directory to populate it.
 	// It marks the layer for automatic removal if applying the diff fails for any reason.
+	//
+	// The UncompressedDigest and TOCDigest in the staged output (or in
+	// args.LayerOptions) become the layer's reuse identity. Callers must not
+	// clear them: without them the layer is not found by
+	// LayersWithParentAnd*Digest.
 	ApplyStagedLayer(args ApplyStagedLayerOptions) (*Layer, error)
 
 	// CleanupStagedLayer cleanups the staging directory.  It can be used to cleanup the staging directory on errors
@@ -406,20 +426,21 @@ type Store interface {
 	// specified TOC digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
 
-	// LayersWithParentAndMatchingDigest returns a slice of the layers with the
-	// specified parent ID and MatchingDigest value recorded for them.
-	LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error)
-
 	// LayersWithParentAndUncompressedDigest returns a slice of the layers with
 	// the specified parent ID and UncompressedDigest value recorded for them.
+	//
+	// Only layers whose UncompressedDigest was recorded at creation, or learned
+	// while applying a diff, are returned. Layers created without contents, or
+	// identified only by TOCDigest, are not part of this universe. parent is
+	// the ID of the parent layer record, not a digest.
 	LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// LayersWithParentAndTOCDigest returns a slice of the layers with the
 	// specified parent ID and TOCDigest value recorded for them.
+	//
+	// This is the TOC universe: layers recorded only with UncompressedDigest
+	// are not returned here. parent is the ID of the parent layer record.
 	LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
-
-	// SetLayerMatchingDigest sets the MatchingDigest value recorded for a layer.
-	SetLayerMatchingDigest(id string, d digest.Digest) error
 
 	// LayerSize returns a cached approximation of the layer's size, or -1
 	// if we don't have a value on hand.
@@ -719,14 +740,19 @@ type LayerOptions struct {
 	// of the tarstream (diff), if one is provided along with these LayerOptions,
 	// and reliably known by the caller.
 	// Use the default "" if this fields is not applicable or the value is not known.
+	//
+	// It is part of the layer's reuse identity: a layer recorded with this
+	// value can be found by LayersWithParentAndUncompressedDigest. If empty
+	// while a diff is applied, c/storage computes it. If set, the value is
+	// trusted and must match the contents.
 	UncompressedDigest digest.Digest
-	// MatchingDigest, if set, is a deterministic value identifying the layer
-	// by its content and identification mechanism (uncompressed contents or
-	// TOC), used together with the layer's parent to reuse an existing record.
-	MatchingDigest digest.Digest
 	// TOCDigest specifies the digest of the chunked table of contents (TOC)
 	// of the layer. It cannot be derived from the tarstream. When set, the
 	// layer is identified by this value together with its parent.
+	//
+	// It is a separate universe from UncompressedDigest: a layer recorded
+	// with TOCDigest is found by LayersWithParentAndTOCDigest, not by the
+	// uncompressed lookup.
 	TOCDigest digest.Digest
 	// True is the layer info can be treated as volatile
 	Volatile bool
@@ -3504,30 +3530,6 @@ func (s *store) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 	return s.layersByMappedDigest(func(r roLayerStore, d digest.Digest) ([]Layer, error) { return r.LayersByTOCDigest(d) }, d)
 }
 
-func (s *store) LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error) {
-	if err := d.Validate(); err != nil {
-		return nil, fmt.Errorf("looking for layers with parent %q matching digest %q: %w", parent, d, err)
-	}
-	var layers []Layer
-	if _, _, err := readAllLayerStores(s, func(store roLayerStore) (struct{}, bool, error) {
-		storeLayers, err := store.LayersWithParentAndMatchingDigest(parent, d)
-		if err != nil {
-			if !errors.Is(err, ErrLayerUnknown) {
-				return struct{}{}, true, err
-			}
-			return struct{}{}, false, nil
-		}
-		layers = append(layers, storeLayers...)
-		return struct{}{}, false, nil
-	}); err != nil {
-		return nil, err
-	}
-	if len(layers) == 0 {
-		return nil, ErrLayerUnknown
-	}
-	return layers, nil
-}
-
 func (s *store) LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
 	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
 		return r.LayersWithParentAndUncompressedDigest(parent, d)
@@ -3564,18 +3566,6 @@ func (s *store) layersWithParentAndMappedDigest(parent string, d digest.Digest,
 		return nil, ErrLayerUnknown
 	}
 	return layers, nil
-}
-
-func (s *store) SetLayerMatchingDigest(id string, d digest.Digest) error {
-	if d != "" {
-		if err := d.Validate(); err != nil {
-			return fmt.Errorf("setting matching digest of layer %q: %w", id, err)
-		}
-	}
-	_, err := writeToLayerStore(s, func(store rwLayerStore) (struct{}, error) {
-		return struct{}{}, store.SetLayerMatchingDigest(id, d)
-	})
-	return err
 }
 
 func (s *store) LayerSize(id string) (int64, error) {
