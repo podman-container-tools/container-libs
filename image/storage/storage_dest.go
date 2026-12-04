@@ -1079,11 +1079,21 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		}
 	}
 
-	identity := layerIdentityDigest(trusted)
 	store := s.imageRef.transport.store
+	identity := trusted.diffID
+	if trusted.layerIdentifiedByTOC {
+		identity = trusted.tocDigest
+	}
 
 	if identity != "" {
-		if layers, err2 := store.LayersWithParentAndMatchingDigest(parentLayer, identity); err2 == nil && len(layers) > 0 {
+		var layers []storage.Layer
+		var err2 error
+		if trusted.layerIdentifiedByTOC {
+			layers, err2 = store.LayersWithParentAndTOCDigest(parentLayer, identity)
+		} else {
+			layers, err2 = store.LayersWithParentAndUncompressedDigest(parentLayer, identity)
+		}
+		if err2 == nil && len(layers) > 0 {
 			// There's already a layer that should have the right contents, just reuse it.
 			s.indexToStorageID[index] = layers[0].ID
 			return false, nil
@@ -1092,14 +1102,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 	legacyID := legacyChainID(parentLayer, trusted)
 	if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
-		// This is a record created by an older version, which has no MatchingDigest.
-		// Record the identity so future lookups can use the index.
-		if identity != "" && layer.MatchingDigest == "" {
-			if err := store.SetLayerMatchingDigest(layer.ID, identity); err != nil {
-				// Backfilling is an optimization; a read-only layer store can legitimately refuse it.
-				logrus.Debugf("not recording matching digest for layer %q: %v", layer.ID, err)
-			}
-		}
+		// This is a record created by an older version. Reuse it.
 		s.indexToStorageID[index] = layer.ID
 		return false, nil
 	}
@@ -1109,7 +1112,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		newLayerID = stringid.GenerateRandomID()
 	}
 
-	layer, err := s.createNewLayer(index, trusted, parentLayer, newLayerID, identity)
+	layer, err := s.createNewLayer(index, trusted, parentLayer, newLayerID)
 	if err != nil {
 		return false, err
 	}
@@ -1118,32 +1121,6 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	}
 	s.indexToStorageID[index] = layer.ID
 	return false, nil
-}
-
-// layerIdentityDigest returns the deterministic content identity of (trusted),
-// used together with the parent layer to reuse an existing record.
-func layerIdentityDigest(trusted trustedLayerIdentityData) digest.Digest {
-	if trusted.layerIdentifiedByTOC {
-		return matchingDigestForTOC(trusted.tocDigest)
-	}
-	return matchingDigestForUncompressed(trusted.diffID)
-}
-
-// matchingDigestForUncompressed returns the domain-separated identity of an
-// uncompressed layer digest.
-func matchingDigestForUncompressed(d digest.Digest) digest.Digest {
-	if d == "" {
-		return ""
-	}
-	return d.Algorithm().FromString("uncompressed:" + d.String())
-}
-
-// matchingDigestForTOC returns the domain-separated identity of a TOC digest.
-func matchingDigestForTOC(d digest.Digest) digest.Digest {
-	if d == "" {
-		return ""
-	}
-	return d.Algorithm().FromString("TOC:" + d.String())
 }
 
 // legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty parentID, trusted).
@@ -1168,7 +1145,7 @@ func legacyChainID(parentID string, trusted trustedLayerIdentityData) string {
 
 // createNewLayer creates a new layer newLayerID for (index, trusted) on top of parentLayer (which may be "").
 // If the layer cannot be committed yet, the function returns (nil, nil).
-func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayerIdentityData, parentLayer, newLayerID string, identity digest.Digest) (*storage.Layer, error) {
+func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayerIdentityData, parentLayer, newLayerID string) (*storage.Layer, error) {
 	s.lock.Lock()
 	diffOutput, ok := s.lockProtected.diffOutputs[index]
 	s.lock.Unlock()
@@ -1221,9 +1198,6 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		args := storage.ApplyStagedLayerOptions{
 			ID:          newLayerID,
 			ParentLayer: parentLayer,
-			LayerOptions: &storage.LayerOptions{
-				MatchingDigest: identity,
-			},
 
 			DiffOutput: diffOutput,
 			DiffOptions: &graphdriver.ApplyDiffWithDifferOpts{
@@ -1244,11 +1218,6 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		layer, err := al.PutAs(newLayerID, parentLayer, nil)
 		if err != nil && !errors.Is(err, storage.ErrDuplicateID) {
 			return nil, fmt.Errorf("failed to put layer from digest and labels: %w", err)
-		}
-		if layer != nil && identity != "" && layer.MatchingDigest == "" {
-			if err := s.imageRef.transport.store.SetLayerMatchingDigest(layer.ID, identity); err != nil {
-				logrus.Debugf("not recording matching digest for layer %q: %v", layer.ID, err)
-			}
 		}
 		return layer, nil
 	}
@@ -1373,7 +1342,6 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		OriginalSize:   trustedOriginalSize, // nil in many cases
 		// This might be "" if trusted.layerIdentifiedByTOC; in that case PutLayer will compute the value from the stream.
 		UncompressedDigest: trusted.diffID,
-		MatchingDigest:     identity,
 	}, file)
 	if err != nil && !errors.Is(err, storage.ErrDuplicateID) {
 		return nil, fmt.Errorf("adding layer with blob %s: %w", trusted.logString(), err)

@@ -589,11 +589,14 @@ func TestDuplicateName(t *testing.T) {
 	assert.Equal(t, config.uncompressedDigest, images[0].MatchingDigest)
 	assert.NotEqual(t, config.uncompressedDigest.Encoded(), firstID, "image ID should not be derived from the image contents")
 
-	// SHA-256 layers keep the historical chain ID and record the new identity.
+	// SHA-256 layers keep the historical chain ID and are found by (parent, DiffID).
 	topLayer, err := st.Layer(images[0].TopLayer)
 	require.NoError(t, err)
 	assert.Equal(t, layer.uncompressedDigest.Encoded(), topLayer.ID)
-	assert.Equal(t, matchingDigestForUncompressed(layer.uncompressedDigest), topLayer.MatchingDigest)
+	foundLayers, err := st.LayersWithParentAndUncompressedDigest("", layer.uncompressedDigest)
+	require.NoError(t, err)
+	require.Len(t, foundLayers, 1)
+	assert.Equal(t, topLayer.ID, foundLayers[0].ID)
 
 	createImage(t, ref, cache, []testBlob{layer}, &config)
 	images, err = st.Images()

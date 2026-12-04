@@ -103,14 +103,3 @@ func TestLayerID(t *testing.T) {
 		assert.Equal(t, c.expected, res)
 	}
 }
-
-func TestMatchingDigestDomainSeparation(t *testing.T) {
-	d := digest.Canonical.FromString("same contents")
-	uncompressed := matchingDigestForUncompressed(d)
-	toc := matchingDigestForTOC(d)
-	assert.NotEqual(t, uncompressed, toc)
-	assert.Equal(t, d.Algorithm(), uncompressed.Algorithm())
-	assert.Equal(t, d.Algorithm(), toc.Algorithm())
-	assert.Equal(t, d.Algorithm().FromString("uncompressed:"+d.String()), uncompressed)
-	assert.Equal(t, d.Algorithm().FromString("TOC:"+d.String()), toc)
-}
