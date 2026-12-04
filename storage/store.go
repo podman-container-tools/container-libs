@@ -410,6 +410,14 @@ type Store interface {
 	// specified parent ID and MatchingDigest value recorded for them.
 	LayersWithParentAndMatchingDigest(parent string, d digest.Digest) ([]Layer, error)
 
+	// LayersWithParentAndUncompressedDigest returns a slice of the layers with
+	// the specified parent ID and UncompressedDigest value recorded for them.
+	LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
+
+	// LayersWithParentAndTOCDigest returns a slice of the layers with the
+	// specified parent ID and TOCDigest value recorded for them.
+	LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
+
 	// SetLayerMatchingDigest sets the MatchingDigest value recorded for a layer.
 	SetLayerMatchingDigest(id string, d digest.Digest) error
 
@@ -716,6 +724,10 @@ type LayerOptions struct {
 	// by its content and identification mechanism (uncompressed contents or
 	// TOC), used together with the layer's parent to reuse an existing record.
 	MatchingDigest digest.Digest
+	// TOCDigest specifies the digest of the chunked table of contents (TOC)
+	// of the layer. It cannot be derived from the tarstream. When set, the
+	// layer is identified by this value together with its parent.
+	TOCDigest digest.Digest
 	// True is the layer info can be treated as volatile
 	Volatile bool
 	// BigData is a set of items which should be stored with the layer.
@@ -3499,6 +3511,44 @@ func (s *store) LayersWithParentAndMatchingDigest(parent string, d digest.Digest
 	var layers []Layer
 	if _, _, err := readAllLayerStores(s, func(store roLayerStore) (struct{}, bool, error) {
 		storeLayers, err := store.LayersWithParentAndMatchingDigest(parent, d)
+		if err != nil {
+			if !errors.Is(err, ErrLayerUnknown) {
+				return struct{}{}, true, err
+			}
+			return struct{}{}, false, nil
+		}
+		layers = append(layers, storeLayers...)
+		return struct{}{}, false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(layers) == 0 {
+		return nil, ErrLayerUnknown
+	}
+	return layers, nil
+}
+
+func (s *store) LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.LayersWithParentAndUncompressedDigest(parent, d)
+	})
+}
+
+func (s *store) LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.LayersWithParentAndTOCDigest(parent, d)
+	})
+}
+
+func (s *store) layersWithParentAndMappedDigest(parent string, d digest.Digest,
+	m func(roLayerStore, string, digest.Digest) ([]Layer, error),
+) ([]Layer, error) {
+	if err := d.Validate(); err != nil {
+		return nil, fmt.Errorf("looking for layers with parent %q matching digest %q: %w", parent, d, err)
+	}
+	var layers []Layer
+	if _, _, err := readAllLayerStores(s, func(store roLayerStore) (struct{}, bool, error) {
+		storeLayers, err := m(store, parent, d)
 		if err != nil {
 			if !errors.Is(err, ErrLayerUnknown) {
 				return struct{}{}, true, err
