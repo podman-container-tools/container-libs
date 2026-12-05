@@ -183,18 +183,10 @@ func TestOptionsMustUseSet(t *testing.T) {
 		opts Options
 		want digest.Algorithm
 	}{
-		{
-			opts: mustSHA512,
-			want: digest.SHA512,
-		},
-		{
-			opts: prefersSHA512,
-			want: "",
-		},
-		{
-			opts: defaultSHA512,
-			want: "",
-		},
+		{mustSHA512, digest.SHA512},
+		{prefersSHA512, ""},
+		{defaultSHA512, ""},
+		{CanonicalDefault(), ""},
 	} {
 		assert.Equal(t, c.want, c.opts.MustUseSet())
 	}
