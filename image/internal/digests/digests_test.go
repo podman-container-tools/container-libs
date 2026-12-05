@@ -183,19 +183,31 @@ func TestOptionsMustUseSet(t *testing.T) {
 		opts Options
 		want digest.Algorithm
 	}{
-		{
-			opts: mustSHA512,
-			want: digest.SHA512,
-		},
-		{
-			opts: prefersSHA512,
-			want: "",
-		},
-		{
-			opts: defaultSHA512,
-			want: "",
-		},
+		{mustSHA512, digest.SHA512},
+		{prefersSHA512, ""},
+		{defaultSHA512, ""},
+		{CanonicalDefault(), ""},
 	} {
 		assert.Equal(t, c.want, c.opts.MustUseSet())
+	}
+}
+
+func TestOptionsDefaultOnly(t *testing.T) {
+	mustSHA512, err := MustUse(digest.SHA512)
+	require.NoError(t, err)
+	prefersSHA512, err := CanonicalDefault().WithPreferred(digest.SHA512)
+	require.NoError(t, err)
+	defaultSHA512, err := CanonicalDefault().WithDefault(digest.SHA512)
+	require.NoError(t, err)
+	for _, c := range []struct {
+		opts Options
+		want bool
+	}{
+		{mustSHA512, false},
+		{prefersSHA512, false},
+		{defaultSHA512, true},
+		{CanonicalDefault(), true},
+	} {
+		assert.Equal(t, c.want, c.opts.DefaultOnly())
 	}
 }
