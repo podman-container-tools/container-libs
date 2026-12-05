@@ -171,7 +171,11 @@ func LoadStoreOptions(opts LoadOptions) (StoreOptions, error) {
 	storeOptions.GraphDriverPriority = config.Storage.DriverPriority.Values
 
 	if config.Storage.ImageStore != "" {
-		storeOptions.ImageStore = config.Storage.ImageStore
+		imageStore, err := expandEnvPath(config.Storage.ImageStore, rootlessUID)
+		if err != nil {
+			return storeOptions, err
+		}
+		storeOptions.ImageStore = imageStore
 	}
 
 	for _, s := range config.Storage.Options.AdditionalImageStores.Values {
