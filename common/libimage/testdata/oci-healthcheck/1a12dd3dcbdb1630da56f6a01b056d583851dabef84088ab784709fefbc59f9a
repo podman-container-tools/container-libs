@@ -1,0 +1,33 @@
+{
+    "created": "2026-11-06T06:12:51.451496122Z",
+    "architecture": "amd64",
+    "os": "linux",
+    "rootfs": {
+        "type": "layers",
+        "diff_ids": null
+    },
+    "history": [
+        {
+            "created": "2026-11-06T06:12:51.451621517Z",
+            "created_by": "/bin/sh -c #(nop) HEALTHCHECK CMD true",
+            "empty_layer": true
+        }
+    ],
+    "config": {
+        "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "WorkingDir": "/",
+        "Labels": {
+            "io.buildah.version": "1.47.0-dev"
+        },
+        "Healthcheck": {
+            "Test": ["CMD-SHELL", "true"],
+            "Interval": 30000000000,
+            "Timeout": 5000000000,
+            "StartPeriod": 10000000000,
+            "StartInterval": 2000000000,
+            "Retries": 3
+        }
+    }
+}
