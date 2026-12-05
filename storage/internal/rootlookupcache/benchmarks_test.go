@@ -18,9 +18,9 @@ import (
 // and a potential for improvement.
 
 const (
-	maxDepth      = 4
-	entriesPerDir = 100
-	dirDivider    = 25
+	maxDepth      = 5
+	entriesPerDir = 10
+	dirDivider    = 2
 )
 
 func benchmarkDir(b *testing.B) string {
@@ -116,6 +116,37 @@ func BenchmarkCached(b *testing.B) {
 
 	for b.Loop() {
 		err := fs.WalkDir(root.FS(), ".", func(fsPath string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+
+			parentRoot, err := rootCache.RootForDir(path.Dir(fsPath))
+			require.NoError(b, err)
+			basename := path.Base(fsPath)
+			_, err = parentRoot.Readlink(basename)
+			assert.Error(b, err)
+			if !d.IsDir() {
+				contents, err := parentRoot.ReadFile(basename)
+				require.NoError(b, err)
+				assert.Equal(b, contents, []byte(fsPath))
+			}
+			return nil
+		})
+		require.NoError(b, err)
+	}
+}
+
+func BenchmarkCachedCustomReadDir(b *testing.B) {
+	dir := benchmarkDir(b)
+
+	root, err := os.OpenRoot(dir)
+	require.NoError(b, err)
+	defer root.Close()
+	rootCache := NewCache(root)
+	defer rootCache.Close()
+
+	for b.Loop() {
+		err := rootCache.WalkDir(".", func(fsPath string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
