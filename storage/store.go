@@ -212,11 +212,26 @@ type Store interface {
 	// optionally having the specified ID (one will be assigned if none is
 	// specified), with the specified layer (or no layer) as its parent,
 	// and with optional names.  (The writeable flag is ignored.)
+	//
+	// CreateLayer records no contents: the new layer has no
+	// UncompressedDigest or TOCDigest, so it cannot be found by
+	// LayersWithParentAndUncompressedDigest or LayersWithParentAndTOCDigest
+	// and is not reused by content. This is appropriate for writable container
+	// layers. To create a reusable image layer, use PutLayer or
+	// ApplyStagedLayer with the contents, or set the digest in options.
 	CreateLayer(id, parent string, names []string, mountLabel string, writeable bool, options *LayerOptions) (*Layer, error)
 
 	// PutLayer combines the functions of CreateLayer and ApplyDiff,
 	// marking the layer for automatic removal if applying the diff fails
 	// for any reason.
+	//
+	// The layer's reuse identity is options.UncompressedDigest, or
+	// options.TOCDigest for a layer identified by a chunked table of contents;
+	// the ID is not used for reuse. If UncompressedDigest is empty and a diff
+	// is provided, c/storage computes it. TOCDigest cannot be derived from the
+	// diff and must be supplied. A layer recorded without either digest is not
+	// returned by LayersWithParentAnd*Digest and is not deduplicated. A
+	// supplied digest is trusted and must match the contents.
 	//
 	// Note that we do some of this work in a child process.  The calling
 	// process's main() function needs to import our pkg/reexec package and
@@ -386,6 +401,11 @@ type Store interface {
 	// ApplyStagedLayer combines the functions of creating a layer and using the staging
 	// directory to populate it.
 	// It marks the layer for automatic removal if applying the diff fails for any reason.
+	//
+	// The UncompressedDigest and TOCDigest in the staged output (or in
+	// args.LayerOptions) become the layer's reuse identity. Callers must not
+	// clear them: without them the layer is not found by
+	// LayersWithParentAnd*Digest.
 	ApplyStagedLayer(args ApplyStagedLayerOptions) (*Layer, error)
 
 	// CleanupStagedLayer cleanups the staging directory.  It can be used to cleanup the staging directory on errors
@@ -405,6 +425,22 @@ type Store interface {
 	// LayersByTOCDigest returns a slice of the layers with the
 	// specified TOC digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
+
+	// LayersWithParentAndUncompressedDigest returns a slice of the layers with
+	// the specified parent ID and UncompressedDigest value recorded for them.
+	//
+	// Only layers whose UncompressedDigest was recorded at creation, or learned
+	// while applying a diff, are returned. Layers created without contents, or
+	// identified only by TOCDigest, are not part of this universe. parent is
+	// the ID of the parent layer record, not a digest.
+	LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
+
+	// LayersWithParentAndTOCDigest returns a slice of the layers with the
+	// specified parent ID and TOCDigest value recorded for them.
+	//
+	// This is the TOC universe: layers recorded only with UncompressedDigest
+	// are not returned here. parent is the ID of the parent layer record.
+	LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// LayerSize returns a cached approximation of the layer's size, or -1
 	// if we don't have a value on hand.
@@ -521,6 +557,10 @@ type Store interface {
 
 	// Image returns a specific image.
 	Image(id string) (*Image, error)
+
+	// ImageByMatchingDigest returns the image whose MatchingDigest field
+	// equals the specified digest, across all image stores.
+	ImageByMatchingDigest(d digest.Digest) (*Image, error)
 
 	// ImagesByTopLayer returns a list of images which reference the specified
 	// layer as their top layer.  They will have different IDs and names
@@ -700,7 +740,20 @@ type LayerOptions struct {
 	// of the tarstream (diff), if one is provided along with these LayerOptions,
 	// and reliably known by the caller.
 	// Use the default "" if this fields is not applicable or the value is not known.
+	//
+	// It is part of the layer's reuse identity: a layer recorded with this
+	// value can be found by LayersWithParentAndUncompressedDigest. If empty
+	// while a diff is applied, c/storage computes it. If set, the value is
+	// trusted and must match the contents.
 	UncompressedDigest digest.Digest
+	// TOCDigest specifies the digest of the chunked table of contents (TOC)
+	// of the layer. It cannot be derived from the tarstream. When set, the
+	// layer is identified by this value together with its parent.
+	//
+	// It is a separate universe from UncompressedDigest: a layer recorded
+	// with TOCDigest is found by LayersWithParentAndTOCDigest, not by the
+	// uncompressed lookup.
+	TOCDigest digest.Digest
 	// True is the layer info can be treated as volatile
 	Volatile bool
 	// BigData is a set of items which should be stored with the layer.
@@ -727,6 +780,11 @@ type ImageOptions struct {
 	// possibly a manually-specified value, that we can use to locate the
 	// image.  If Digest is set, its value is also in this list.
 	Digests []digest.Digest
+	// MatchingDigest, if not empty, is a deterministic value identifying the
+	// image by its contents, used to decide whether a newly-added image is
+	// "the same" as an existing one.  Creating an image whose MatchingDigest
+	// equals that of an existing image fails with ErrDuplicateID.
+	MatchingDigest digest.Digest
 	// Metadata is caller-specified metadata associated with the layer.
 	Metadata string
 	// BigData is a set of items which should be stored with the image.
@@ -1779,11 +1837,12 @@ func (s *store) CreateImage(id string, names []string, layer, metadata string, i
 				if i, err := store.Get(id); err == nil {
 					// set information about this image in "options"
 					options = ImageOptions{
-						Metadata:     i.Metadata,
-						CreationDate: i.Created,
-						Digest:       i.Digest,
-						Digests:      copySlicePreferringNil(i.Digests),
-						NamesHistory: copySlicePreferringNil(i.NamesHistory),
+						Metadata:       i.Metadata,
+						CreationDate:   i.Created,
+						Digest:         i.Digest,
+						Digests:        copySlicePreferringNil(i.Digests),
+						MatchingDigest: i.MatchingDigest,
+						NamesHistory:   copySlicePreferringNil(i.NamesHistory),
 					}
 					for _, key := range i.BigDataNames {
 						data, err := store.BigData(id, key)
@@ -1815,6 +1874,9 @@ func (s *store) CreateImage(id string, names []string, layer, metadata string, i
 				options.Digest = iOptions.Digest
 			}
 			options.Digests = append(options.Digests, iOptions.Digests...)
+			if iOptions.MatchingDigest != "" {
+				options.MatchingDigest = iOptions.MatchingDigest
+			}
 			if iOptions.Metadata != "" {
 				options.Metadata = iOptions.Metadata
 			}
@@ -2612,12 +2674,13 @@ func (s *store) updateNames(id string, names []string, op updateNameOperation) e
 		if i, err := store.Get(id); err == nil {
 			// "pull up" the image so that we can change its names list
 			options := ImageOptions{
-				CreationDate: i.Created,
-				Digest:       i.Digest,
-				Digests:      copySlicePreferringNil(i.Digests),
-				Metadata:     i.Metadata,
-				NamesHistory: copySlicePreferringNil(i.NamesHistory),
-				Flags:        copyMapPreferringNil(i.Flags),
+				CreationDate:   i.Created,
+				Digest:         i.Digest,
+				Digests:        copySlicePreferringNil(i.Digests),
+				MatchingDigest: i.MatchingDigest,
+				Metadata:       i.Metadata,
+				NamesHistory:   copySlicePreferringNil(i.NamesHistory),
+				Flags:          copyMapPreferringNil(i.Flags),
 			}
 			for _, key := range i.BigDataNames {
 				data, err := store.BigData(id, key)
@@ -3478,6 +3541,44 @@ func (s *store) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 	return s.layersByMappedDigest(func(r roLayerStore, d digest.Digest) ([]Layer, error) { return r.LayersByTOCDigest(d) }, d)
 }
 
+func (s *store) LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.LayersWithParentAndUncompressedDigest(parent, d)
+	})
+}
+
+func (s *store) LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.LayersWithParentAndTOCDigest(parent, d)
+	})
+}
+
+func (s *store) layersWithParentAndMappedDigest(parent string, d digest.Digest,
+	m func(roLayerStore, string, digest.Digest) ([]Layer, error),
+) ([]Layer, error) {
+	if err := d.Validate(); err != nil {
+		return nil, fmt.Errorf("looking for layers with parent %q matching digest %q: %w", parent, d, err)
+	}
+	var layers []Layer
+	if _, _, err := readAllLayerStores(s, func(store roLayerStore) (struct{}, bool, error) {
+		storeLayers, err := m(store, parent, d)
+		if err != nil {
+			if !errors.Is(err, ErrLayerUnknown) {
+				return struct{}{}, true, err
+			}
+			return struct{}{}, false, nil
+		}
+		layers = append(layers, storeLayers...)
+		return struct{}{}, false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(layers) == 0 {
+		return nil, ErrLayerUnknown
+	}
+	return layers, nil
+}
+
 func (s *store) LayerSize(id string) (int64, error) {
 	if res, done, err := readAllLayerStores(s, func(store roLayerStore) (int64, bool, error) {
 		if store.Exists(id) {
@@ -3704,6 +3805,31 @@ func (s *store) Image(id string) (*Image, error) {
 		return res, err
 	}
 	return nil, fmt.Errorf("locating image with ID %q: %w", id, ErrImageUnknown)
+}
+
+func (s *store) ImageByMatchingDigest(d digest.Digest) (*Image, error) {
+	if d == "" {
+		return nil, fmt.Errorf("locating image with empty matching digest: %w", ErrImageUnknown)
+	}
+	if res, done, err := readAllImageStores(s, func(store roImageStore) (*Image, bool, error) {
+		image, err := store.ByMatchingDigest(d)
+		if err == nil {
+			if store != s.imageStore {
+				// As in Image(), ignore an entry in a read-only store if we
+				// have an entry with the same ID in the read-write store:
+				// the read-only record was superseded when the image was
+				// "pulled up" into writable storage.
+				if _, localErr := s.imageStore.Get(image.ID); localErr == nil {
+					return nil, false, nil
+				}
+			}
+			return image, true, nil
+		}
+		return nil, false, nil
+	}); done {
+		return res, err
+	}
+	return nil, fmt.Errorf("locating image with matching digest %q: %w", d, ErrImageUnknown)
 }
 
 func (s *store) ImagesByTopLayer(id string) ([]*Image, error) {
