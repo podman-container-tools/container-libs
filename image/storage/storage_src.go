@@ -376,6 +376,8 @@ func buildLayerInfosForCopy(manifestInfos []manifest.LayerInfo, physicalInfos []
 	for i, mi := range manifestInfos {
 		if mi.EmptyLayer {
 			res[i] = types.BlobInfo{
+				// FIXME: match digest algorithm of the original layer; we’d need to record
+				// a set of produced digests so that GetBlob can properly return GzippedEmptyLayer for them.
 				Digest:      image.GzippedEmptyLayerDigest,
 				Size:        int64(len(image.GzippedEmptyLayer)),
 				URLs:        mi.URLs,
