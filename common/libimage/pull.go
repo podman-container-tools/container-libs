@@ -171,6 +171,10 @@ func (r *Runtime) Pull(ctx context.Context, name string, pullPolicy config.PullP
 	case dockerArchiveTransport.Transport.Name():
 		pulledImages, _, err = r.copyFromDockerArchive(ctx, ref, &options.CopyOptions)
 
+	// OCI ARCHIVE
+	case ociArchiveTransport.Transport.Name():
+		pulledImages, _, err = r.copyFromOCIArchive(ctx, ref, &options.CopyOptions)
+
 	// ALL OTHER TRANSPORTS
 	default:
 		pulledImages, _, err = r.copyFromDefault(ctx, ref, &options.CopyOptions)
@@ -658,4 +662,79 @@ func (r *Runtime) copySingleImageFromRegistry(ctx context.Context, imageName str
 	}
 
 	return nil, resolved.FormatPullErrors(pullErrors)
+}
+
+// copyFromOCIArchive copies one image from the specified OCI archive reference.
+func (r *Runtime) copyFromOCIArchive(ctx context.Context, ref types.ImageReference, options *CopyOptions) ([]*Image, []string, error) {
+	sys := r.systemContextCopy()
+	reader, readerRef, err := ociArchiveTransport.NewReaderForReference(ctx, sys, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			logrus.Errorf("Closing reader of OCI archive: %v", err)
+		}
+	}()
+
+	manifestDescriptor, err := ociArchiveTransport.LoadManifestDescriptorWithContext(sys, readerRef)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	image, name, err := r.copyFromOCIArchiveReaderReferenceAndManifestDescriptor(ctx, readerRef, manifestDescriptor, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []*Image{image}, []string{name}, nil
+}
+
+func (r *Runtime) copyFromOCIArchiveReaderReferenceAndManifestDescriptor(ctx context.Context, readerRef types.ImageReference, manifestDescriptor ociSpec.Descriptor, options *CopyOptions) (*Image, string, error) {
+	c, err := r.newCopier(options)
+	if err != nil {
+		return nil, "", err
+	}
+	defer c.Close()
+
+	// Get a storage reference we can copy to.
+	destRef, destName, err := r.storageReferenceFromOCIArchiveReaderDescriptor(ctx, readerRef, manifestDescriptor)
+	if err != nil {
+		return nil, "", err
+	}
+
+	// Copy using readerRef so the archive is not untarred again.
+	image, err := c.copyToStorage(ctx, readerRef, destRef)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return r.storageToImage(image, nil), destName, nil
+}
+
+func (r *Runtime) storageReferenceFromOCIArchiveReaderDescriptor(ctx context.Context, readerRef types.ImageReference, manifestDescriptor ociSpec.Descriptor) (types.ImageReference, string, error) {
+	storageName := nameFromAnnotations(manifestDescriptor.Annotations)
+	var imageName string
+	switch len(storageName) {
+	case 0:
+		// If there's no reference name in the annotations, compute an ID.
+		var err error
+		storageName, err = getImageID(ctx, readerRef, &r.systemContext)
+		if err != nil {
+			return nil, "", err
+		}
+		imageName = "sha256:" + storageName[1:]
+	default:
+		named, err := NormalizeName(storageName)
+		if err != nil {
+			return nil, "", err
+		}
+		imageName = named.String()
+		storageName = imageName
+	}
+
+	destRef, err := storageTransport.Transport.ParseStoreReference(r.store, storageName)
+	if err != nil {
+		return nil, "", fmt.Errorf("parsing dest reference name %#v: %w", storageName, err)
+	}
+	return destRef, imageName, nil
 }
