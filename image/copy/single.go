@@ -217,7 +217,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 
 	// If enabled, fetch and compare the destination's manifest. And as an optimization skip updating the destination iff equal
 	if c.options.OptimizeDestinationImageAlreadyExists {
-		if ic.canAvoidCopyEntirely(sigs, destRequiresOciEncryption) {
+		if ic.canAvoidCopyEntirely(sigs) {
 			matchedResult, err := ic.compareImageDestinationManifestEqual(ctx, targetInstance)
 			if err != nil {
 				logrus.Warnf("Failed to compare destination image manifest: %v", err)
@@ -380,7 +380,7 @@ func (ic *imageCopier) noPendingManifestUpdates() bool {
 //
 // This is called only if c.options.OptimizeDestinationImageAlreadyExists, and should log
 // the reason why the optimization is not possible.
-func (ic *imageCopier) canAvoidCopyEntirely(sigs []internalsig.Signature, destRequiresOciEncryption bool) bool {
+func (ic *imageCopier) canAvoidCopyEntirely(sigs []internalsig.Signature) bool {
 	// TODO: Consider allowing signatures updates only and skipping the image's layers/manifest copy if possible
 	if len(sigs) > 0 {
 		logrus.Debugf("Can not skip copying entirely: copying signatures from source")
@@ -391,8 +391,8 @@ func (ic *imageCopier) canAvoidCopyEntirely(sigs []internalsig.Signature, destRe
 		return false
 	}
 
-	if destRequiresOciEncryption {
-		logrus.Debugf("Can not skip copying entirely: destination should be encrypted")
+	if ic.c.options.OciDecryptConfig != nil || ic.c.options.OciEncryptConfig != nil {
+		logrus.Debugf("Can not skip copying entirely: asked to encrypt or decrypt")
 		return false
 	}
 	if !ic.noPendingManifestUpdates() {
