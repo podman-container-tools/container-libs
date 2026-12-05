@@ -403,6 +403,11 @@ func (ic *imageCopier) canAvoidCopyEntirely(sigs []internalsig.Signature) bool {
 		logrus.Debugf("Can not skip copying entirely: asked to change compression format with no fallback")
 		return false
 	}
+	if !ic.c.options.digestOptions.DefaultOnly() {
+		// With "default", the image’s existing digests would generally be preferred over digestOptions.
+		logrus.Debugf("Can not skip copying entirely: options could override source digests")
+		return false
+	}
 
 	return true
 }
