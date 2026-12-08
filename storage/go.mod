@@ -26,7 +26,7 @@ require (
 	github.com/tchap/go-patricia/v2 v2.3.3
 	github.com/ulikunitz/xz v0.5.18
 	github.com/varlink/go v0.4.1-0.20261015173642-c935be0c53f7
-	github.com/vbatts/tar-split v0.12.3
+	github.com/vbatts/tar-split v0.12.5
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 )
