@@ -1212,7 +1212,7 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		if err2 != nil {
 			return nil, fmt.Errorf("reading layer %q for blob %s: %w", layer.ID, trusted.logString(), err2)
 		}
-		// Copy the layer diff to a file.  Diff() takes a lock that it holds
+		// Copy the layer diff to a file.  Diff() may take a lock that it holds
 		// until the ReadCloser that it returns is closed, and PutLayer() wants
 		// the same lock, so the diff can't just be directly streamed from one
 		// to the other.
