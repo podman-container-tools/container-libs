@@ -26,6 +26,7 @@ import (
 	"github.com/vbatts/tar-split/tar/storage"
 	drivers "go.podman.io/storage/drivers"
 	internalDriver "go.podman.io/storage/internal/driver"
+	"go.podman.io/storage/internal/rawfilelock"
 	"go.podman.io/storage/internal/tempdir"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
@@ -2258,6 +2259,75 @@ func (r *layerStore) deferredDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 // errUseLockedDiff means a layer can't be read pinned, and the caller must read it with Diff under the write lock.
 var errUseLockedDiff = errors.New("layer must be read under the store write lock")
 
+// refCountedLock is a pin file this process has open and locked for reading, and how many readers hold it.
+type refCountedLock struct {
+	fd      rawfilelock.FileHandle
+	readers int
+}
+
+// pinFiles holds this process's pins. fcntl locks belong to the process, and closing any descriptor of a file drops
+// all of them, so there is one pinFiles per process, and it opens each pin file once, only while a reader holds it.
+type pinFiles struct {
+	mu   sync.Mutex
+	pins map[string]*refCountedLock // by pin path
+}
+
+var layerPinFiles = pinFiles{pins: map[string]*refCountedLock{}}
+
+// pin adds a reader to the pin at path, locking the file for reading on the first one.
+func (p *pinFiles) pin(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pin, ok := p.pins[path]; ok {
+		pin.readers++
+		return nil
+	}
+	fd, err := rawfilelock.OpenLock(path, false)
+	if err != nil {
+		return err
+	}
+	if err := rawfilelock.TryLockFile(fd, rawfilelock.ReadLock); err != nil {
+		rawfilelock.CloseHandle(fd)
+		return err
+	}
+	p.pins[path] = &refCountedLock{fd: fd, readers: 1}
+	return nil
+}
+
+// unpin removes a reader from the pin at path, closing the file after the last one.
+func (p *pinFiles) unpin(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pin := p.pins[path]
+	pin.readers--
+	if pin.readers == 0 {
+		rawfilelock.UnlockAndCloseHandle(pin.fd)
+		delete(p.pins, path)
+	}
+}
+
+// pinned reports whether a reader in any process holds the pin at path.
+func (p *pinFiles) pinned(path string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.pins[path]; ok {
+		return true, nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	// This process does not have the file open, so closing it here drops no pin of ours.
+	fd, err := rawfilelock.OpenLock(path, false)
+	if err != nil {
+		return false, err
+	}
+	defer rawfilelock.UnlockAndCloseHandle(fd)
+	return rawfilelock.TryLockFile(fd, rawfilelock.WriteLock) != nil, nil
+}
+
 // pinPath is next to layers.lock, so every process that can delete the layer sees the pin.
 func (r *layerStore) pinPath(id string) string {
 	return filepath.Join(r.layerdir, id+pinSuffix)
@@ -2279,26 +2349,21 @@ func (r *layerStore) diffPinned(from, to string, options *DiffOptions) (io.ReadC
 		return nil, err
 	}
 	// A pin that can't be taken falls back to Diff under the write lock, which blocks other users of the store.
-	pin, err := lockfile.GetLockFile(r.pinPath(layer.ID))
-	if err != nil {
-		logrus.Debugf("Reading layer %s under the store lock, cannot pin it: %v", layer.ID, err)
-		return nil, fmt.Errorf("pinning layer %s: %w: %w", layer.ID, err, errUseLockedDiff)
-	}
-	// isPinned takes the pin exclusively only under the store write lock, so this fails only if the file can't be
-	// opened or another goroutine is locking the pin at the same moment.
-	if err := pin.TryRLock(); err != nil {
+	// isPinned locks a pin file for writing only under the store write lock, so this fails only if it can't be opened.
+	path := r.pinPath(layer.ID)
+	if err := layerPinFiles.pin(path); err != nil {
 		logrus.Debugf("Reading layer %s under the store lock, cannot pin it: %v", layer.ID, err)
 		return nil, fmt.Errorf("pinning layer %s: %w: %w", layer.ID, err, errUseLockedDiff)
 	}
 	rc, err := r.diff(from, to, options, true)
 	if err != nil {
-		pin.Unlock()
+		layerPinFiles.unpin(path)
 		return nil, err
 	}
-	// Unlocking twice would panic, or drop another reader's pin.
+	// Unpinning twice would drop another reader's pin.
 	var unpin sync.Once
 	return ioutils.NewReadCloserWrapper(rc, func() error {
-		defer unpin.Do(pin.Unlock)
+		defer unpin.Do(func() { layerPinFiles.unpin(path) })
 		return rc.Close()
 	}), nil
 }
@@ -2311,22 +2376,7 @@ func (r *layerStore) isPinned(id string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	path := r.pinPath(layer.ID)
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	pin, err := lockfile.GetLockFile(path)
-	if err != nil {
-		return false, err
-	}
-	if err := pin.TryLock(); err != nil {
-		return true, nil
-	}
-	pin.Unlock()
-	return false, nil
+	return layerPinFiles.pinned(r.pinPath(layer.ID))
 }
 
 // checkNotPinned fails with ErrLayerBeingRead if diffPinned is reading the layer.

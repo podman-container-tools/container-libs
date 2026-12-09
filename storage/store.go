@@ -788,7 +788,7 @@ type store struct {
 	// - imageStore.start{Reading,Writing}
 	// - roImageStores[].startReading (in the order of the items of the roImageStores array)
 	// - containerStore.start{Reading,Writing}
-	// - a layer's pin (layerStore.diffPinned), taken only under layerStore.start{Reading,Writing} and only by TryRLock/TryLock;
+	// - a layer's pin (layerStore.diffPinned), taken only under layerStore.start{Reading,Writing} and never waited for;
 	//   a reader keeps it after releasing the store lock, until it closes the stream
 
 	// The following fields are only set when constructing store, and must never be modified afterwards.

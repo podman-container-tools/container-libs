@@ -764,6 +764,11 @@ func testStoreDiffPinsLayer(t *testing.T, store Store) {
 	require.Equal(t, contents, locked)
 	require.NoError(t, os.Remove(pinFile(unpinnable)))
 	require.NoError(t, store.DeleteLayer(unpinnable))
+
+	// A pin is kept in memory only while a reader holds it.
+	layerPinFiles.mu.Lock()
+	defer layerPinFiles.mu.Unlock()
+	require.Empty(t, layerPinFiles.pins)
 }
 
 // TestStoreDiffPinsLayerAcrossProcesses checks the pin against a process with its own run root.
