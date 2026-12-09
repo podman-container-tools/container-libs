@@ -17,6 +17,12 @@ These components are used by major container tools such as [Podman](https://gith
 
 Each subproject has its own README.md file with more instructions.
 
+This monorepo does **not** commit a `vendor/` directory. These are Go libraries
+consumed via modules by Podman, Buildah, Skopeo, and others; consumers resolve
+dependencies themselves. Keeping a workspace `vendor/` here also broke Renovate
+updates (see [#438](https://github.com/podman-container-tools/container-libs/issues/438)).
+Use `make tidy` to refresh `go.mod` / `go.sum` and sync the workspace.
+
 ## Contributing
 
 We welcome contributions!
