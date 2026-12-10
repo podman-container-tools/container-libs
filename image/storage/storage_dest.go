@@ -1675,49 +1675,37 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	oldNames := []string{}
 	var img *storage.Image
 	reused := false
-	if identity.matchingDigest != "" {
-		// Look for an existing image before creating a new record.  CreateImage only
-		// detects a duplicate MatchingDigest, so this lookup is required to reuse
-		// images created by older versions, which have no MatchingDigest and store
-		// the matching digest value as their ID.
-		img, err = s.findExistingImage(identity, lastLayer)
-		if err != nil {
-			return err
-		}
-		reused = img != nil
-	}
-	if img == nil {
-		img, err = store.CreateImage(intendedID, nil, lastLayer, "", imgOptions)
-		if err != nil {
-			if !errors.Is(err, storage.ErrDuplicateID) {
-				logrus.Debugf("error creating image: %q", err)
-				if identity.userID == "" {
-					return fmt.Errorf("creating image with matching digest %q: %w", identity.matchingDigest, err)
-				}
-				return fmt.Errorf("creating image %q: %w", intendedID, err)
+	img, err = store.CreateImage(intendedID, nil, lastLayer, "", imgOptions)
+	if err != nil {
+		if !errors.Is(err, storage.ErrDuplicateID) {
+			logrus.Debugf("error creating image: %q", err)
+			if identity.userID == "" {
+				return fmt.Errorf("creating image with matching digest %q: %w", identity.matchingDigest, err)
 			}
-			// A concurrent operation created an image with the same MatchingDigest,
-			// or the explicitly requested ID already exists; reuse it.
+			return fmt.Errorf("creating image %q: %w", intendedID, err)
+		}
+		// The image already exists in the writable store (possibly created
+		// concurrently) with the same MatchingDigest, or the same requested or
+		// traditional ID; reuse it.
+		if identity.matchingDigest != "" {
+			img, err = s.findExistingImage(identity, lastLayer)
+		} else {
+			img, err = store.Image(intendedID)
+			if err == nil && img.TopLayer != lastLayer {
+				logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
+				return fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
+			}
+		}
+		if err == nil && img == nil {
+			err = storage.ErrImageUnknown
+		}
+		if err != nil {
 			if identity.matchingDigest != "" {
-				img, err = s.findExistingImage(identity, lastLayer)
-			} else {
-				img, err = store.Image(intendedID)
-				if err == nil && img.TopLayer != lastLayer {
-					logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
-					return fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
-				}
+				return fmt.Errorf("reading image with matching digest %q: %w", identity.matchingDigest, err)
 			}
-			if err == nil && img == nil {
-				err = storage.ErrImageUnknown
-			}
-			if err != nil {
-				if identity.matchingDigest != "" {
-					return fmt.Errorf("reading image with matching digest %q: %w", identity.matchingDigest, err)
-				}
-				return fmt.Errorf("reading image %q: %w", intendedID, err)
-			}
-			reused = true
+			return fmt.Errorf("reading image %q: %w", intendedID, err)
 		}
+		reused = true
 	}
 	if reused {
 		logrus.Debugf("reusing image ID %q", img.ID)
