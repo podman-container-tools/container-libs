@@ -73,6 +73,7 @@ func (m *manifestSchema1) LayerInfos() []types.BlobInfo {
 
 // ConfigContentsDigest returns a digest of the image's synthesized configuration
 // contents, irrespective of which reference was used to locate it.
+// Keep this in sync with manifest.Schema1.ImageID.
 func (m *manifestSchema1) ConfigContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	config, err := m.m.ToSchema2Config(diffIDs)
 	if err != nil {
