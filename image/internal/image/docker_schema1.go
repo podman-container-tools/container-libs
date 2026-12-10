@@ -72,14 +72,14 @@ func (m *manifestSchema1) LayerInfos() []types.BlobInfo {
 }
 
 // ConfigContentsDigest returns a digest of the image's synthesized configuration
-// contents, irrespective of which reference was used to locate it.
-// Keep this in sync with manifest.Schema1.ImageID.
-func (m *manifestSchema1) ConfigContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
+// contents, computed using algorithm, irrespective of which reference was used to
+// locate it. Keep the configuration computation in sync with manifest.Schema1.ImageID.
+func (m *manifestSchema1) ConfigContentsDigest(diffIDs []digest.Digest, algorithm digest.Algorithm) (digest.Digest, error) {
 	config, err := m.m.ToSchema2Config(diffIDs)
 	if err != nil {
 		return "", err
 	}
-	return digest.FromBytes(config), nil
+	return algorithm.FromBytes(config), nil
 }
 
 // EmbeddedDockerReferenceConflicts whether a Docker reference embedded in the manifest, if any, conflicts with destination ref.

@@ -337,7 +337,7 @@ func (m *Schema1) ToSchema2Config(diffIDs []digest.Digest) ([]byte, error) {
 }
 
 // ImageID computes an ID which can uniquely identify this image by its contents.
-// Keep this in sync with internal/image.manifestSchema1.ConfigContentsDigest.
+// Keep the configuration computation in sync with internal/image.manifestSchema1.ConfigContentsDigest.
 func (m *Schema1) ImageID(diffIDs []digest.Digest) (string, error) {
 	image, err := m.ToSchema2Config(diffIDs)
 	if err != nil {

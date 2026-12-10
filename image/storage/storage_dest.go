@@ -897,7 +897,7 @@ func (s *storageImageDestination) configContentsDigest(diffIDs []digest.Digest) 
 	if err != nil {
 		return "", fmt.Errorf("parsing image to be committed: %w", err)
 	}
-	return sourced.ConfigContentsDigest(diffIDs)
+	return sourced.ConfigContentsDigest(diffIDs, s.manifestDigest.Algorithm())
 }
 
 // findExistingImage returns an image which has the given identity and top layer,

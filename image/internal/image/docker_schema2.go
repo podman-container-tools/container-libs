@@ -127,7 +127,7 @@ func (m *manifestSchema2) LayerInfos() []types.BlobInfo {
 
 // ConfigContentsDigest returns the digest of the image's configuration contents,
 // irrespective of which reference was used to locate it.
-func (m *manifestSchema2) ConfigContentsDigest([]digest.Digest) (digest.Digest, error) {
+func (m *manifestSchema2) ConfigContentsDigest(_ []digest.Digest, _ digest.Algorithm) (digest.Digest, error) {
 	if err := m.m.ConfigDescriptor.Digest.Validate(); err != nil {
 		return "", err
 	}

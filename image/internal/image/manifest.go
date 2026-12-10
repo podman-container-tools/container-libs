@@ -35,12 +35,14 @@ type genericManifest interface {
 	// irrespective of which reference was used to locate it, and unchanged by whether
 	// or how the layers are compressed.  diffIDs are only used by formats which compute
 	// the configuration from them (docker schema1); other formats ignore the value.
+	// algorithm is the digest algorithm to use when the digest must be computed;
+	// formats with a separate configuration blob return that blob's own digest.
 	//
 	// This is not the complete content identity of the image: the same configuration
 	// contents can correspond to different layer “views” (a tar layer, or a
 	// TOC-identified partial-pull layer), so callers needing the complete identity
 	// must account for those separately.
-	ConfigContentsDigest(diffIDs []digest.Digest) (digest.Digest, error)
+	ConfigContentsDigest(diffIDs []digest.Digest, algorithm digest.Algorithm) (digest.Digest, error)
 	// EmbeddedDockerReferenceConflicts whether a Docker reference embedded in the manifest, if any, conflicts with destination ref.
 	// It returns false if the manifest does not embed a Docker reference.
 	// (This embedding unfortunately happens for Docker schema1, please do not add support for this in any new formats.)
