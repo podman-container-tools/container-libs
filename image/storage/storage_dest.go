@@ -844,7 +844,7 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	// ordinaryDigest is a digest of a config, which is a JSON value.
 	// To avoid the risk of collisions, start the input with @ so that the input is not a valid JSON.
 	tocIDInput.WriteString("@With TOC:")
-	tocIDInput.WriteString(ordinaryDigest.Encoded())
+	tocIDInput.WriteString(ordinaryDigest.String())
 	tocIDInput.WriteByte('|') // "|" can not be present in a digest, so this is an unambiguous separator.
 	hasLayerPulledByTOC := false
 	for i, li := range layerInfos {
