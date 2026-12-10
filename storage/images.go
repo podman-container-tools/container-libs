@@ -131,8 +131,7 @@ type roImageStore interface {
 	ByDigest(d digest.Digest) ([]*Image, error)
 
 	// ByMatchingDigest returns the image whose MatchingDigest matches the
-	// specified digest.  It fails with ErrImageUnknown if there is no such
-	// image, or if d is empty.
+	// specified digest.  It fails with ErrImageUnknown if there is no such image.
 	ByMatchingDigest(d digest.Digest) (*Image, error)
 }
 
@@ -960,9 +959,6 @@ func (r *imageStore) ByDigest(d digest.Digest) ([]*Image, error) {
 
 // Requires startReading or startWriting.
 func (r *imageStore) ByMatchingDigest(d digest.Digest) (*Image, error) {
-	if d == "" {
-		return nil, fmt.Errorf("locating image with empty matching digest: %w", ErrImageUnknown)
-	}
 	if image, ok := r.bymatchingdigest[d]; ok {
 		return copyImage(image), nil
 	}

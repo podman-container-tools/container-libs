@@ -77,8 +77,6 @@ func TestImageMatchingDigest(t *testing.T) {
 
 	_, err = store.ByMatchingDigest(digest.FromString("unknown"))
 	require.ErrorIs(t, err, ErrImageUnknown)
-	_, err = store.ByMatchingDigest("")
-	require.ErrorIs(t, err, ErrImageUnknown)
 	store.stopWriting()
 
 	// The value and the index survive a reload.

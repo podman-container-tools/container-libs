@@ -3797,9 +3797,6 @@ func (s *store) Image(id string) (*Image, error) {
 }
 
 func (s *store) ImageByMatchingDigest(d digest.Digest) (*Image, error) {
-	if d == "" {
-		return nil, fmt.Errorf("locating image with empty matching digest: %w", ErrImageUnknown)
-	}
 	if res, done, err := readAllImageStores(s, func(store roImageStore) (*Image, bool, error) {
 		image, err := store.ByMatchingDigest(d)
 		if err == nil {
