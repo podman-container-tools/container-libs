@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -94,6 +96,42 @@ func TestImageMatchingDigest(t *testing.T) {
 	_, err = store.ByMatchingDigest(matchingDigest)
 	require.ErrorIs(t, err, ErrImageUnknown)
 	store.stopWriting()
+}
+
+func TestImageMatchingDigestDuplicateOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	matchingDigest := digest.FromString("image")
+
+	// Write a store containing two images which claim the same matching digest.
+	images := []Image{
+		{ID: "first", MatchingDigest: matchingDigest},
+		{ID: "second", MatchingDigest: matchingDigest},
+	}
+	data, err := json.Marshal(&images)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "images.json"), data, 0o600))
+
+	store, err := newImageStore(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.startReading())
+
+	// The last record in the file keeps the value; the earlier duplicate is cleared.
+	found, err := store.ByMatchingDigest(matchingDigest)
+	require.NoError(t, err)
+	require.Equal(t, "second", found.ID)
+	first, err := store.Get("first")
+	require.NoError(t, err)
+	require.Equal(t, digest.Digest(""), first.MatchingDigest)
+	store.stopReading()
+
+	// The repair was persisted.
+	reloaded, err := newImageStore(dir)
+	require.NoError(t, err)
+	require.NoError(t, reloaded.startReading())
+	first, err = reloaded.Get("first")
+	require.NoError(t, err)
+	require.Equal(t, digest.Digest(""), first.MatchingDigest)
+	reloaded.stopReading()
 }
 
 func TestHistoryNames(t *testing.T) {

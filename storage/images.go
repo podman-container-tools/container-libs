@@ -554,6 +554,12 @@ func (r *imageStore) load(lockedForWriting bool) (bool, error) {
 			digests[digest] = append(list, image)
 		}
 		if image.MatchingDigest != "" {
+			if conflict, inUse := matchingDigests[image.MatchingDigest]; inUse {
+				logrus.Warnf("clearing matching digest %q from image %q: also claimed by image %q",
+					image.MatchingDigest, conflict.ID, image.ID)
+				conflict.MatchingDigest = ""
+				errorToResolveBySaving = ErrDuplicateMatchingDigest
+			}
 			matchingDigests[image.MatchingDigest] = image
 		}
 		image.ReadOnly = !r.lockfile.IsReadWrite()
