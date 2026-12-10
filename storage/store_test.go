@@ -743,3 +743,48 @@ func TestLayerParentDigest(t *testing.T) {
 	require.Len(t, layers, 1)
 	assert.Equal(t, root.ID, layers[0].ID)
 }
+
+func TestCreateImagePullUpByMatchingDigest(t *testing.T) {
+	roRoot := t.TempDir()
+	matchingDigest := digest.Canonical.FromString("image contents")
+	legacyDigest := digest.Canonical.FromString("legacy image contents")
+	legacyID := legacyDigest.Encoded()
+
+	// Populate a read-only image store by hand.
+	roImagesDir := filepath.Join(roRoot, "vfs-images")
+	require.NoError(t, os.MkdirAll(roImagesDir, 0o700))
+	roImages := []Image{
+		{ID: "ro-image", MatchingDigest: matchingDigest, Names: []string{"ro-name"}},
+		{ID: legacyID},
+	}
+	data, err := json.Marshal(&roImages)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(roImagesDir, "images.json"), data, 0o600))
+
+	store := newTestStore(t, StoreOptions{
+		GraphDriverOptions: []string{"vfs.imagestore=" + roRoot},
+	})
+
+	// The record is copied up under the existing ID, not under a random one.
+	pulledUp, err := store.CreateImage("", nil, "", "", &ImageOptions{MatchingDigest: matchingDigest})
+	require.NoError(t, err)
+	require.Equal(t, "ro-image", pulledUp.ID)
+	require.Equal(t, matchingDigest, pulledUp.MatchingDigest)
+	stored, err := store.Image(pulledUp.ID)
+	require.NoError(t, err)
+	require.Contains(t, stored.Names, "ro-name")
+	found, err := store.ImageByMatchingDigest(matchingDigest)
+	require.NoError(t, err)
+	require.Equal(t, "ro-image", found.ID)
+
+	// Images created by older versions are found by their legacy ID, which is
+	// the encoded matching digest.
+	pulledUp, err = store.CreateImage("", nil, "", "", &ImageOptions{MatchingDigest: legacyDigest})
+	require.NoError(t, err)
+	require.Equal(t, legacyID, pulledUp.ID)
+	require.Equal(t, legacyDigest, pulledUp.MatchingDigest)
+
+	_, err = store.Shutdown(false)
+	require.NoError(t, err)
+	store.Free()
+}
