@@ -108,9 +108,7 @@ jobs:
     - name: run git-validation
       run: make .install.gitvalidation && make git-validation
 
-  # Ensure go.mod/go.sum stay tidy. This repo does not commit vendor/
-  # (libraries + Renovate/go.work issues; see issue #438 and README.md).
-  go-mod:
+  go-vendor:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -122,7 +120,7 @@ jobs:
         go-version: 1.27.x
         # See comment on lint task
         cache-dependency-path: "**/go.sum"
-    - name: tidy
-      run: make tidy
+    - name: vendor
+      run: make vendor
     - name: check if tree is clean
-      run: SUGGESTION='run "make tidy" and commit all changes.' hack/tree_status.sh
+      run: hack/tree_status.sh
