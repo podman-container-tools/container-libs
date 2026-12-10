@@ -890,3 +890,23 @@ func TestManifestOCI1CanChangeLayerCompression(t *testing.T) {
 	artifact := manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1-artifact.json")
 	assert.False(t, artifact.CanChangeLayerCompression(imgspecv1.MediaTypeImageLayerGzip))
 }
+
+// TestManifestOCI1ConfigContentsDigest verifies that ConfigContentsDigest
+// returns the configuration descriptor's digest regardless of the requested
+// algorithm, and rejects non-image artifacts.
+func TestManifestOCI1ConfigContentsDigest(t *testing.T) {
+	m := manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1.json").(*manifestOCI1)
+
+	// The configuration blob's digest is returned regardless of the requested algorithm.
+	for _, algorithm := range []digest.Algorithm{digest.SHA256, digest.SHA512} {
+		got, err := m.ConfigContentsDigest(nil, algorithm)
+		require.NoError(t, err)
+		assert.Equal(t, m.m.Config.Digest, got)
+	}
+
+	// Non-image artifacts are rejected.
+	m = manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1-artifact.json").(*manifestOCI1)
+	_, err := m.ConfigContentsDigest(nil, digest.SHA256)
+	var expected manifest.NonImageArtifactError
+	assert.ErrorAs(t, err, &expected)
+}

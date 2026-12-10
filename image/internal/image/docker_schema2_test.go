@@ -737,3 +737,22 @@ func TestManifestSchema2CanChangeLayerCompression(t *testing.T) {
 		assert.False(t, m.CanChangeLayerCompression("a completely unknown and quite possibly invalid MIME type"))
 	}
 }
+
+// TestManifestSchema2ConfigContentsDigest verifies that ConfigContentsDigest
+// returns the configuration descriptor's digest regardless of the requested
+// algorithm, and reports invalid digests.
+func TestManifestSchema2ConfigContentsDigest(t *testing.T) {
+	m := manifestSchema2FromFixture(t, mocks.ForbiddenImageSource{}, "schema2.json", false).(*manifestSchema2)
+
+	// The configuration blob's digest is returned regardless of the requested algorithm.
+	for _, algorithm := range []digest.Algorithm{digest.SHA256, digest.SHA512} {
+		got, err := m.ConfigContentsDigest(nil, algorithm)
+		require.NoError(t, err)
+		assert.Equal(t, m.m.ConfigDescriptor.Digest, got)
+	}
+
+	// An invalid configuration digest is rejected.
+	m = manifestSchema2FromComponents(manifest.Schema2Descriptor{}, nil, nil, nil)
+	_, err := m.ConfigContentsDigest(nil, digest.SHA256)
+	assert.Error(t, err)
+}

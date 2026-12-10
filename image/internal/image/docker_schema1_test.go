@@ -724,3 +724,31 @@ func TestManifestSchema1CanChangeLayerCompression(t *testing.T) {
 		assert.True(t, m.CanChangeLayerCompression(""))
 	}
 }
+
+// TestManifestSchema1ConfigContentsDigest verifies that the schema1
+// ConfigContentsDigest hashes the synthesized configuration with the requested
+// algorithm, and that SHA-256 matches the legacy ImageID value.
+func TestManifestSchema1ConfigContentsDigest(t *testing.T) {
+	m := manifestSchema1FromFixture(t, "schema2-to-schema1-by-docker.json").(*manifestSchema1)
+	diffIDs := []digest.Digest{
+		"sha256:142a601d97936307e75220c35dde0348971a9584c21e7cb42e1f7004005432ab",
+		"sha256:90fcc66ad3be9f1757f954b750deb37032f208428aa12599fcb02182b9065a9c",
+		"sha256:5a8624bb7e76d1e6829f9c64c43185e02bc07f97a2189eb048609a8914e72c56",
+		"sha256:d349ff6b3afc6a2800054768c82bfbf4289c9aa5da55c1290f802943dcd4d1e9",
+		"sha256:8c064bb1f60e84fa8cc6079b6d2e76e0423389fd6aeb7e497dfdae5e05b2b25b",
+	}
+
+	// With SHA-256, the result matches the legacy ImageID computation.
+	legacyID, err := m.m.ImageID(diffIDs)
+	require.NoError(t, err)
+	legacy, err := digest.Parse("sha256:" + legacyID)
+	require.NoError(t, err)
+	got, err := m.ConfigContentsDigest(diffIDs, digest.SHA256)
+	require.NoError(t, err)
+	assert.Equal(t, legacy, got)
+
+	// The requested digest algorithm is honored.
+	got, err = m.ConfigContentsDigest(diffIDs, digest.SHA512)
+	require.NoError(t, err)
+	assert.Equal(t, digest.SHA512, got.Algorithm())
+}
