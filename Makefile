@@ -72,9 +72,12 @@ tidy-in-container:
 # Downstream tools (Podman/Buildah/Skopeo/…) vendor or download modules on their
 # own. A root vendor/ under go.work also made Renovate PRs consistently wrong;
 # see https://github.com/podman-container-tools/container-libs/issues/438
+#
+# Sync first so versions are aligned across the workspace, then tidy each
+# module. Tidying before sync can leave go.mod/go.sum dirty again.
 .PHONY: tidy
 tidy:
+	$(GO) work sync
 	@$(MAKE) -C common tidy
 	@$(MAKE) -C image tidy
 	@$(MAKE) -C storage tidy
-	$(GO) work sync
