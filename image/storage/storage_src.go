@@ -163,12 +163,11 @@ func (s *storageImageSource) GetBlob(ctx context.Context, info types.BlobInfo, c
 	}
 	defer rc.Close()
 
-	tmpFile, err := tmpdir.CreateBigFileTemp(s.systemContext, "")
+	tmpFile, tmpFileRemovePending, err := s.createBlobTempFile()
 	if err != nil {
 		return nil, 0, err
 	}
 	success := false
-	tmpFileRemovePending := true
 	defer func() {
 		if !success {
 			tmpFile.Close()
@@ -177,12 +176,6 @@ func (s *storageImageSource) GetBlob(ctx context.Context, info types.BlobInfo, c
 			}
 		}
 	}()
-	// On Unix and modern Windows (2022 at least) we can eagerly unlink the file to ensure it's automatically
-	// cleaned up on process termination (or if the caller forgets to invoke Close())
-	// On older versions of Windows we will have to fallback to relying on the caller to invoke Close()
-	if err := os.Remove(tmpFile.Name()); err == nil {
-		tmpFileRemovePending = false
-	}
 
 	if _, err := io.Copy(tmpFile, rc); err != nil {
 		return nil, 0, err
@@ -201,6 +194,26 @@ func (s *storageImageSource) GetBlob(ctx context.Context, info types.BlobInfo, c
 	}
 
 	return tmpFile, n, nil
+}
+
+// createBlobTempFile returns a temporary file for GetBlob to buffer a layer in.
+// It prefers an anonymous O_TMPFILE file in the store's graph root, so that no
+// directory entry ever exists and the data is not held in memory (as it could be
+// in a tmpfs-backed temporary directory). Otherwise it falls back to a file in the
+// big-files temporary directory, unlinked right away if possible.
+// removePending is true if the file still has a name that the caller must remove after Close.
+func (s *storageImageSource) createBlobTempFile() (f *os.File, removePending bool, err error) {
+	if f, err := openAnonymousTempFile(s.imageRef.transport.store.GraphRoot()); err == nil {
+		return f, false, nil
+	}
+	f, err = tmpdir.CreateBigFileTemp(s.systemContext, "")
+	if err != nil {
+		return nil, false, err
+	}
+	// On Unix and modern Windows (2022 at least) we can eagerly unlink the file to ensure it's automatically
+	// cleaned up on process termination (or if the caller forgets to invoke Close())
+	// On older versions of Windows we will have to fallback to relying on the caller to invoke Close()
+	return f, os.Remove(f.Name()) != nil, nil
 }
 
 // getBlobAndLayer reads the data blob or filesystem layer which matches the digest and size, if given.
