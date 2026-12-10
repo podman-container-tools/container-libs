@@ -424,9 +424,26 @@ func TestManifestOCI1EditedImage(t *testing.T) {
 	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
 	original := manifestOCI1FromFixture(t, originalSrc, "oci1.json")
 
+	// ConfigInfo:
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
+		ConfigInfo: &ConfigInfoUpdate{
+			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Size:   42,
+			URLs:   []string{"https://example.com/config.json"},
+		},
+	}, destInfo)
+	require.NoError(t, err)
+	assert.Equal(t, types.BlobInfo{
+		Digest:      "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Size:        42,
+		URLs:        []string{"https://example.com/config.json"},
+		Annotations: map[string]string{"test-annotation-1": "one"},
+		MediaType:   "application/vnd.oci.image.config.v1+json",
+	}, res.ConfigInfo())
+
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
-	res, err := original.editedImage(context.Background(), EditedImageEdits{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos: layerInfos,
 	}, destInfo)
 	require.NoError(t, err)

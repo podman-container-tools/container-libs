@@ -167,6 +167,15 @@ func (m *manifestOCI1) editedImage(ctx context.Context, edits EditedImageEdits, 
 	}
 
 	// No conversion required, update manifest
+	if edits.ConfigInfo != nil {
+		// Conceptually the config info update should be provided by a method on copied.m, but we
+		// don’t yet want to commit to a new public API for descriptor editing. So, we define a minimum
+		// ConfigInfoUpdate which we actually need, and we implement it here.
+		copied.m.Config.Digest = edits.ConfigInfo.Digest
+		copied.m.Config.Size = edits.ConfigInfo.Size
+		copied.m.Config.URLs = edits.ConfigInfo.URLs
+	}
+
 	if edits.LayerInfos != nil {
 		if err := copied.m.UpdateLayerInfos(edits.LayerInfos); err != nil {
 			return nil, err

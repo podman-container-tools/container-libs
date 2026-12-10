@@ -490,9 +490,25 @@ func TestManifestSchema2EditedImage(t *testing.T) {
 		Digests: digests.CanonicalDefault(),
 	}
 
+	// ConfigInfo:
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
+		ConfigInfo: &ConfigInfoUpdate{
+			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Size:   42,
+			URLs:   []string{"https://example.com/config.json"},
+		},
+	}, destInfo)
+	require.NoError(t, err)
+	assert.Equal(t, types.BlobInfo{
+		Digest:    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Size:      42,
+		URLs:      []string{"https://example.com/config.json"},
+		MediaType: "application/octet-stream",
+	}, res.ConfigInfo())
+
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
-	res, err := original.editedImage(context.Background(), EditedImageEdits{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos: layerInfos,
 	}, destInfo)
 	require.NoError(t, err)
