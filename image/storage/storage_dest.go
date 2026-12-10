@@ -1663,6 +1663,11 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		return err
 	}
 	intendedID := identity.userID
+	if intendedID == "" {
+		// Keep the historical deterministic ID for identities which older
+		// versions would have used, to minimize change on upgrade.
+		intendedID = identity.traditionalID
+	}
 	if identity.matchingDigest != "" {
 		imgOptions.MatchingDigest = identity.matchingDigest
 	}
@@ -1686,7 +1691,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		if err != nil {
 			if !errors.Is(err, storage.ErrDuplicateID) {
 				logrus.Debugf("error creating image: %q", err)
-				if intendedID == "" {
+				if identity.userID == "" {
 					return fmt.Errorf("creating image with matching digest %q: %w", identity.matchingDigest, err)
 				}
 				return fmt.Errorf("creating image %q: %w", intendedID, err)
@@ -1773,9 +1778,9 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		// Right now (2024-11), ReportResolvedReference is only used in c/common/libimage, where the caller only extracts the image ID,
 		// so the name does not matter; to give us options, copy.Options.ReportResolvedReference is explicitly refusing to document
 		// whether the value contains a name.
-		// Use img.ID, not intendedID: when the caller did not request a specific ID,
-		// intendedID is empty and img.ID is the (possibly randomly assigned, or
-		// reused) ID of the image we just created or found.
+		// Use img.ID, not the requested or traditional ID: img.ID is the
+		// (possibly randomly assigned, or reused) ID of the image we just
+		// created or found.
 		resolved, err := newReference(s.imageRef.transport, nil, img.ID)
 		if err != nil {
 			return fmt.Errorf("creating a resolved reference for (%s, %s): %w", s.imageRef.StringWithinTransport(), img.ID, err)
