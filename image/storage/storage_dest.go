@@ -870,8 +870,7 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 }
 
 // configContentsDigest returns the digest of the configuration contents of the image
-// being committed, using the internal manifest abstractions so that the result is a
-// full digest, not just a hex string.
+// being committed.
 func (s *storageImageDestination) configContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	ctx := context.Background() // All the data is already in memory; there is nothing to cancel.
 	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), &s.manifestDigest))
