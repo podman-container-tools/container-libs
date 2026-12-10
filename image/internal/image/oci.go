@@ -108,10 +108,32 @@ func (m *manifestOCI1) LayerInfos() []types.BlobInfo {
 	return manifestLayerInfosToBlobInfos(m.m.LayerInfos())
 }
 
-// ConfigContentsDigest returns the digest of the image's configuration contents,
-// irrespective of which reference was used to locate it.  Non-image artifacts have no
-// such value, because their configuration is not expected to change with the other layers.
+// ConfigContentsDigest returns a digest of the image's configuration contents,
+// irrespective of which reference was used to locate it, and unchanged by whether
+// or how the layers are compressed.  diffIDs are only used by formats which compute
+// the configuration from them (docker schema1); other formats ignore the value.
+// algorithm is the digest algorithm to use when the digest must be computed;
+// formats with a separate configuration blob return that blob's own digest.
+//
+// This is not the complete content identity of the image: the same configuration
+// contents can correspond to different layer "views" (a tar layer, or a
+// TOC-identified partial-pull layer), so callers needing the complete identity
+// must account for those separately.
 func (m *manifestOCI1) ConfigContentsDigest(_ []digest.Digest, _ digest.Algorithm) (digest.Digest, error) {
+	// The way m.m.Config.Digest "uniquely identifies" an image is
+	// by containing RootFS.DiffIDs, which identify the layers of the image.
+	// For non-image artifacts, we can't expect the config to change
+	// any time the other layers (semantically) change, so this approach of
+	// distinguishing objects only by m.m.Config.Digest doesn't work in general.
+	//
+	// Any caller of this method presumably wants to disambiguate the same
+	// images with a different representation, but doesn't want to disambiguate
+	// representations (by using a manifest digest).  So, submitting a non-image
+	// artifact to such a caller indicates an expectation mismatch.
+	// So, we just fail here instead of inventing some other ID value (e.g.
+	// by combining the config and blob layer digests).  That still
+	// gives us the option to not fail, and return some value, in the future,
+	// without committing to that approach now.
 	if m.m.Config.MediaType != imgspecv1.MediaTypeImageConfig {
 		return "", internalManifest.NewNonImageArtifactError(&m.m.Manifest)
 	}
