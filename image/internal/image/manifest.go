@@ -98,9 +98,23 @@ type EditableImage interface {
 
 // EditedImageEdits collects requested edits in EditedImage as named optional arguments.
 type EditedImageEdits struct {
+	// Or nil. Setting this together with ManifestMIMEType does not make sense, because the manifest
+	// conversion can trigger its own config change.
+	ConfigInfo              *ConfigInfoUpdate
 	LayerInfos              []types.BlobInfo // Complete BlobInfos (size+digest+urls+annotations) which should replace the originals, in order (the root layer first, and then successive layered layers). BlobInfos' MediaType fields are ignored.
 	EmbeddedDockerReference reference.Named
 	ManifestMIMEType        string
+}
+
+// ConfigInfoUpdate is a set of edits to the config info in a manifest.
+// If this struct is used in EditedImageEdits.ConfigInfo, all values are applied.
+type ConfigInfoUpdate struct {
+	// This is not a full types.BlobInfo, because that is ambiguously mixing values and edits,
+	// and ideally we would like to move away from that type (at least in edit specifications).
+
+	Digest digest.Digest
+	Size   int64
+	URLs   []string
 }
 
 // EditedImageInfo provides optional context which may or may not be used.

@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -136,6 +137,10 @@ func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdit
 	}
 
 	// No conversion required, update manifest
+	if edits.ConfigInfo != nil {
+		return nil, errors.New("internal error: asked to edit config info of a schema1 manifest")
+	}
+
 	if edits.LayerInfos != nil {
 		if err := copied.m.UpdateLayerInfos(edits.LayerInfos); err != nil {
 			return nil, err

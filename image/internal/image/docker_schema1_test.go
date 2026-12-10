@@ -386,6 +386,16 @@ func TestManifestSchema1EditedImage(t *testing.T) {
 		Digests: digests.CanonicalDefault(),
 	}
 
+	// ConfigInfo:
+	_, err := original.editedImage(context.Background(), EditedImageEdits{
+		ConfigInfo: &ConfigInfoUpdate{
+			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Size:   42,
+			URLs:   []string{"https://example.com/config.json"},
+		},
+	}, destInfo)
+	assert.Error(t, err)
+
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
