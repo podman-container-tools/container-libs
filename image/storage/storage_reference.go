@@ -125,9 +125,8 @@ func (s *storageReference) resolveImage(sys *types.SystemContext) (*storage.Imag
 			// though possibly with a different tag or digest, as a Name value, so
 			// that the canonical reference can be implicitly resolved to the image.
 			//
-			// Typically there should be at most one such image, because the same
-			// manifest digest implies the same config, and we deduplicate images
-			// by their contents (their MatchingDigest), except:
+			// Typically there should be at most one such image, because we
+			// deduplicate images by their contents (their MatchingDigest), except:
 			// - the user can explicitly specify an ID when creating the image.
 			//   In this case we don't have a preference among the alternatives.
 			// - when pulling an image from a multi-platform manifest list, we also
@@ -137,6 +136,10 @@ func (s *storageReference) resolveImage(sys *types.SystemContext) (*storage.Imag
 			//   storage matching the same manifest list digest (if pulled using different
 			//   SystemContext.{OS,Architecture,Variant}Choice to the same storage).
 			//   In this case we prefer the image matching the current SystemContext.
+			// - the same manifest digest does not imply the same (unique) contents:
+			//   if partial pulls are involved, the partially-pulled “view” of a layer
+			//   may differ from the tar “view” of the layer, so we use distinct images
+			//   if the set of “views” differs.
 			images, err := s.transport.store.ImagesByDigest(digested.Digest())
 			if err == nil && len(images) > 0 {
 				for _, image := range images {
