@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/iolimits"
 	"go.podman.io/image/v5/internal/private"
+	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/blobinfocache/none"
 	"go.podman.io/image/v5/types"
@@ -286,6 +288,7 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, edits *E
 	fsLayers := make([]manifest.Schema1FSLayers, len(imageConfig.History))
 	history := make([]manifest.Schema1History, len(imageConfig.History))
 	nonemptyLayerIndex := 0
+	usedV1IDs := set.New[string]()
 	var parentV1ID string // Set in the loop
 	v1ID := ""
 	haveGzippedEmptyLayer := false
@@ -342,8 +345,7 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, edits *E
 			nonemptyLayerIndex++
 		}
 
-		// AFAICT pull ignores these ID values, at least nowadays, so we could use anything unique, including a simple counter. Use what Docker uses for cargo-cult consistency.
-		v, err := v1IDFromBlobDigestAndComponents(blobDigest, parentV1ID)
+		v, err := v1IDFromBlobDigestAndComponents(usedV1IDs, blobDigest, parentV1ID)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +371,7 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, edits *E
 	}
 
 	// Now patch in real configuration for the top layer (v1Index == 0)
-	v1ID, err = v1IDFromBlobDigestAndComponents(fsLayers[0].BlobSum, parentV1ID, string(configBytes)) // See above WRT v1ID value generation and cargo-cult consistency.
+	v1ID, err = v1IDFromBlobDigestAndComponents(usedV1IDs, fsLayers[0].BlobSum, parentV1ID, string(configBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -389,13 +391,32 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, edits *E
 	return m1, nil
 }
 
-func v1IDFromBlobDigestAndComponents(blobDigest digest.Digest, others ...string) (string, error) {
+// v1IDFromBlobDigestAndComponents generates a v1 “chain” ID from a blob digest and other components,
+// maintaining usedIDs and ensuring the generated one is unique.
+//
+// AFAICT pull ignores these ID values, at least nowadays, so we could use anything unique,
+// including a simple counter. We use what Docker uses for cargo-cult consistency
+// - except if we see a collision.
+func v1IDFromBlobDigestAndComponents(usedIDs *set.Set[string], blobDigest digest.Digest, others ...string) (string, error) {
 	if err := blobDigest.Validate(); err != nil {
 		return "", err
 	}
 	parts := append([]string{blobDigest.Encoded()}, others...)
 	v1IDHash := sha256.Sum256([]byte(strings.Join(parts, " ")))
-	return hex.EncodeToString(v1IDHash[:]), nil
+	res := hex.EncodeToString(v1IDHash[:])
+	for usedIDs.Contains(res) {
+		var bytes [sha256.Size]byte
+		n, err := rand.Read(bytes[:])
+		if err != nil {
+			return "", err
+		}
+		if n != len(bytes) {
+			return "", fmt.Errorf("read %d random bytes, expected %d", n, len(bytes))
+		}
+		res = hex.EncodeToString(bytes[:])
+	}
+	usedIDs.Add(res)
+	return res, nil
 }
 
 func v1ConfigFromConfigJSON(configJSON []byte, v1ID, parentV1ID string, throwaway bool) ([]byte, error) {
