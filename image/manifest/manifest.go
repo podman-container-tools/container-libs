@@ -79,12 +79,16 @@ type Manifest interface {
 	// UpdateLayerInfos replaces the original layers with the specified BlobInfos (size+digest+urls), in order (the root layer first, and then successive layered layers)
 	UpdateLayerInfos(layerInfos []types.BlobInfo) error
 
-	// ImageID computes an ID which can uniquely identify this image by its contents, irrespective
+	// ImageID computes an ID which was intended to uniquely identify this image by its contents, irrespective
 	// of which (of possibly more than one simultaneously valid) reference was used to locate the
 	// image, and unchanged by whether or how the layers are compressed.  The result takes the form
 	// of the hexadecimal portion of a digest.Digest.
 	//
-	// Deprecated: The result discards the digest algorithm, forcing callers to reconstruct it.
+	// Deprecated: This method cannot fulfill that purpose:
+	//   - The result discards the digest algorithm, forcing callers to reconstruct it.
+	//   - For zstd:chunked layers, the contents depend on how the image was pulled
+	//     (e.g. a partial pull identifies the layer by its TOC), so the same manifest
+	//     can produce different identities depending on the pull.
 	// This method exists only for c/image's internal use; c/image now uses an internal
 	// alternative which returns a digest.Digest.
 	ImageID(diffIDs []digest.Digest) (string, error)
