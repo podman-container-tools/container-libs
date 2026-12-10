@@ -629,13 +629,26 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 		}
 		pendingImage = pi
 	}
+	configInfoUpdate, err := ic.copyConfig(ctx, pendingImage)
+	if err != nil {
+		return nil, "", err
+	}
+	if configInfoUpdate != nil {
+		if ic.cannotModifyManifestReason != "" {
+			return nil, "", fmt.Errorf("internal error: copy needs an updated config digest in manifest but that was known to be forbidden: %q", ic.cannotModifyManifestReason)
+		}
+		pi, err := pendingImage.EditedImage(ctx, image.EditedImageEdits{
+			ConfigInfo: configInfoUpdate,
+		}, ic.manifestEditInfo)
+		if err != nil {
+			return nil, "", fmt.Errorf("creating an updated image manifest: %w", err)
+		}
+		pendingImage = pi
+	}
+
 	man, _, err := pendingImage.Manifest(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading manifest: %w", err)
-	}
-
-	if err := ic.copyConfig(ctx, pendingImage); err != nil {
-		return nil, "", err
 	}
 
 	ic.c.Printf("Writing manifest to image destination\n")
@@ -653,13 +666,15 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 	return man, manifestDigest, nil
 }
 
-// copyConfig copies config.json, if any, from src to dest.
-func (ic *imageCopier) copyConfig(ctx context.Context, src image.EditableImage) error {
+// copyConfig copies config.json, if any, from src to dest,
+// and returns a non-nil ConfigInfoUpdate _if_ the manifest needs modifying.
+func (ic *imageCopier) copyConfig(ctx context.Context, src image.EditableImage) (*image.ConfigInfoUpdate, error) {
 	srcInfo := src.ConfigInfo()
+	var update *image.ConfigInfoUpdate = nil
 	if srcInfo.Digest != "" {
 		if err := ic.c.concurrentBlobCopiesSemaphore.Acquire(ctx, 1); err != nil {
 			// This can only fail with ctx.Err(), so no need to blame acquiring the semaphore.
-			return fmt.Errorf("copying config: %w", err)
+			return nil, fmt.Errorf("copying config: %w", err)
 		}
 		defer ic.c.concurrentBlobCopiesSemaphore.Release(1)
 
@@ -689,13 +704,18 @@ func (ic *imageCopier) copyConfig(ctx context.Context, src image.EditableImage) 
 			return destInfo, nil
 		}()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if destInfo.Digest != srcInfo.Digest {
-			return fmt.Errorf("Internal error: copying uncompressed config blob %s changed digest to %s", srcInfo.Digest, destInfo.Digest)
+			// Compare updatedBlobInfoFromUpload.
+			update = &image.ConfigInfoUpdate{
+				Digest: destInfo.Digest,
+				Size:   destInfo.Size,
+				URLs:   destInfo.URLs,
+			}
 		}
 	}
-	return nil
+	return update, nil
 }
 
 // diffIDResult contains both a digest value and an error from diffIDComputationGoroutine.
