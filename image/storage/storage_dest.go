@@ -908,8 +908,10 @@ func (s *storageImageDestination) findExistingImage(identity imageIdentity, last
 	store := s.imageRef.transport.store
 	var img *storage.Image
 	var err error
+	foundByMatchingDigest := false
 	if identity.matchingDigest != "" {
 		img, err = store.ImageByMatchingDigest(identity.matchingDigest)
+		foundByMatchingDigest = err == nil
 	} else {
 		err = storage.ErrImageUnknown
 	}
@@ -929,6 +931,10 @@ func (s *storageImageDestination) findExistingImage(identity imageIdentity, last
 		}
 	}
 	if img.TopLayer != lastLayer {
+		if foundByMatchingDigest {
+			logrus.Debugf("error creating image: image with matching digest %s exists (ID %q), but uses different layers", identity.matchingDigest, img.ID)
+			return nil, fmt.Errorf("an image with matching digest %q already exists (ID %q), but uses a different top layer: %w", identity.matchingDigest, img.ID, storage.ErrDuplicateID)
+		}
 		logrus.Debugf("error creating image: image with ID %q exists, but uses different layers", img.ID)
 		return nil, fmt.Errorf("image with ID %q already exists, but uses a different top layer: %w", img.ID, storage.ErrDuplicateID)
 	}
