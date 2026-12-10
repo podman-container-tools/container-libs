@@ -71,9 +71,9 @@ func (m *manifestSchema1) LayerInfos() []types.BlobInfo {
 	return manifestLayerInfosToBlobInfos(m.m.LayerInfos())
 }
 
-// MatchingDigest returns a digest which uniquely identifies the image by its contents,
-// irrespective of which reference was used to locate it.
-func (m *manifestSchema1) MatchingDigest(diffIDs []digest.Digest) (digest.Digest, error) {
+// ConfigContentsDigest returns a digest of the image's synthesized configuration
+// contents, irrespective of which reference was used to locate it.
+func (m *manifestSchema1) ConfigContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	config, err := m.m.ToSchema2Config(diffIDs)
 	if err != nil {
 		return "", err

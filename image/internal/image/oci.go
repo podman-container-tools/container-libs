@@ -108,10 +108,10 @@ func (m *manifestOCI1) LayerInfos() []types.BlobInfo {
 	return manifestLayerInfosToBlobInfos(m.m.LayerInfos())
 }
 
-// MatchingDigest returns a digest which uniquely identifies the image by its contents,
+// ConfigContentsDigest returns the digest of the image's configuration contents,
 // irrespective of which reference was used to locate it.  Non-image artifacts have no
 // such value, because their configuration is not expected to change with the other layers.
-func (m *manifestOCI1) MatchingDigest([]digest.Digest) (digest.Digest, error) {
+func (m *manifestOCI1) ConfigContentsDigest([]digest.Digest) (digest.Digest, error) {
 	if m.m.Config.MediaType != imgspecv1.MediaTypeImageConfig {
 		return "", internalManifest.NewNonImageArtifactError(&m.m.Manifest)
 	}

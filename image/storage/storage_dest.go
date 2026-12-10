@@ -833,7 +833,7 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	//
 	// Note that it’s not 100% guaranteed that an image pulled by TOC uses an OCI manifest; consider
 	// (skopeo copy --format v2s2 docker://…/zstd-chunked-image containers-storage:… ). So this is not happening only in the OCI case above.
-	ordinaryDigest, err := s.matchingDigest(diffIDs)
+	ordinaryDigest, err := s.configContentsDigest(diffIDs)
 	if err != nil {
 		return "", err
 	}
@@ -869,15 +869,16 @@ func (s *storageImageDestination) computeMatchingDigest(m manifest.Manifest) (di
 	return tocImageID, nil
 }
 
-// matchingDigest returns a content-based identifier for the image being committed, using
-// the internal manifest abstractions so that the result is a full digest, not just a hex string.
-func (s *storageImageDestination) matchingDigest(diffIDs []digest.Digest) (digest.Digest, error) {
+// configContentsDigest returns the digest of the configuration contents of the image
+// being committed, using the internal manifest abstractions so that the result is a
+// full digest, not just a hex string.
+func (s *storageImageDestination) configContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	ctx := context.Background() // All the data is already in memory; there is nothing to cancel.
 	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), &s.manifestDigest))
 	if err != nil {
 		return "", fmt.Errorf("parsing image to be committed: %w", err)
 	}
-	return sourced.MatchingDigest(diffIDs)
+	return sourced.ConfigContentsDigest(diffIDs)
 }
 
 // findExistingImage returns an image which has the given content identity and top layer,
