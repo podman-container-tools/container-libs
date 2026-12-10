@@ -21,6 +21,7 @@ import (
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
 	"go.podman.io/image/v5/internal/private"
+	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/internal/testing/mocks"
 	"go.podman.io/image/v5/manifest"
@@ -778,6 +779,22 @@ func TestConvertToManifestSchema1(t *testing.T) {
 	assert.Error(t, err)
 
 	// FIXME? Test also the various failure cases, if only to see that we don't crash?
+}
+
+func TestV1IDFromBlobDigestAndComponents(t *testing.T) {
+	usedIDs := set.New[string]()
+	id1, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
+	require.NoError(t, err)
+	assert.Equal(t, "c062d9a693abb41c29d9fafa4d9c3f5952df91e5b6baa8a340aece4189fe44e3", id1)
+	id2, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", id1)
+	require.NoError(t, err)
+	assert.Equal(t, "51f81f50051f828fe3176fbb93dcb29a79f3f81c7075cd2ad4a8abc2dfc1e9ce", id2)
+	// Provide exactly the same inputs to trigger the "hash collision" code path.
+	id3, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", id1)
+	require.NoError(t, err)
+	assert.NotEqual(t, id1, id3)
+	assert.NotEqual(t, id2, id3)
+	assert.Len(t, id3, len(id2))
 }
 
 func TestConvertSchema2ToManifestOCIWithAnnotations(t *testing.T) {
