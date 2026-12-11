@@ -229,13 +229,18 @@ type Store interface {
 	// marking the layer for automatic removal if applying the diff fails
 	// for any reason.
 	//
-	// The layer's reuse identity is options.UncompressedDigest, or
-	// options.TOCDigest for a layer identified by a chunked table of contents;
-	// the ID is not used for reuse. If UncompressedDigest is empty and a diff
-	// is provided, c/storage computes it. TOCDigest cannot be derived from the
-	// diff and must be supplied. A layer recorded without either digest is not
-	// returned by LayersWithParentAnd*Digest and is not deduplicated. A
-	// supplied digest is trusted and must match the contents.
+	// The layer can be found for reuse by options.UncompressedDigest, or by
+	// options.TOCDigest for a layer identified by a chunked table of contents.
+	// The ID is not used for content lookups, but it is used for compatibility:
+	// creating a layer with an ID that already exists returns ErrDuplicateID.
+	// Callers can rely on that to detect layers created by older versions under
+	// their historical IDs.
+	//
+	// If UncompressedDigest is empty and a diff is provided, c/storage computes
+	// it. TOCDigest cannot be derived from the diff and must be supplied. A
+	// layer recorded without either digest is not returned by
+	// LayersWithParentAnd*Digest. A supplied digest is trusted and must match
+	// the contents.
 	//
 	// Note that we do some of this work in a child process.  The calling
 	// process's main() function needs to import our pkg/reexec package and
