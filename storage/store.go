@@ -746,12 +746,8 @@ type LayerOptions struct {
 	// while a diff is applied, c/storage computes it.
 	UncompressedDigest digest.Digest
 	// TOCDigest specifies the digest of the chunked table of contents (TOC)
-	// of the layer. It cannot be derived from the tarstream. When set, the
-	// layer is identified by this value together with its parent.
-	//
-	// It is a separate universe from UncompressedDigest: a layer recorded
-	// with TOCDigest is found by LayersByParentAndTOCDigest, not by the
-	// uncompressed lookup.
+	// of the layer. It cannot be derived from the tarstream. A layer recorded
+	// with this value can be found by LayersByParentAndTOCDigest.
 	TOCDigest digest.Digest
 	// True is the layer info can be treated as volatile
 	Volatile bool
