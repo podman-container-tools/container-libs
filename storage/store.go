@@ -3555,13 +3555,13 @@ func (s *store) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 
 func (s *store) LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
 	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
-		return r.LayersWithParentAndUncompressedDigest(parent, d)
+		return r.layersWithParentAndUncompressedDigest(parent, d)
 	})
 }
 
 func (s *store) LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
 	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
-		return r.LayersWithParentAndTOCDigest(parent, d)
+		return r.layersWithParentAndTOCDigest(parent, d)
 	})
 }
 
