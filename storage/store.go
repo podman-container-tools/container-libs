@@ -229,8 +229,9 @@ type Store interface {
 	// marking the layer for automatic removal if applying the diff fails
 	// for any reason.
 	//
-	// The layer can be found for reuse by options.UncompressedDigest, or by
-	// options.TOCDigest for a layer identified by a chunked table of contents.
+	// The layer can be found for reuse by options.UncompressedDigest and/or
+	// options.TOCDigest (the latter for a layer identified by a chunked table
+	// of contents).
 	// The ID is not used for content lookups, but it is used for compatibility:
 	// creating a layer with an ID that already exists returns ErrDuplicateID.
 	// Callers can rely on that to detect layers created by older versions under
