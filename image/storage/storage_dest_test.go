@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLayerID(t *testing.T) {
+func TestLegacyChainID(t *testing.T) {
 	blobDigest, err := digest.Parse("sha256:0000000000000000000000000000000000000000000000000000000000000000")
 	require.NoError(t, err)
 
