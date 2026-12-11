@@ -76,6 +76,10 @@ type storageImageDestination struct {
 	// `queueOrCommit()` for further details on how the single-caller
 	// guarantee is implemented.
 	indexToStorageID map[int]string
+	// indexToStorageIDIsChainID records whether the ID in indexToStorageID
+	// is a legacy chain ID (as opposed to a random ID).  It is maintained
+	// alongside indexToStorageID, with the same locking rules.
+	indexToStorageIDIsChainID map[int]bool
 
 	// A storage destination may be used concurrently, due to HasThreadSafePutBlob.
 	lock          sync.Mutex // Protects lockProtected
@@ -172,7 +176,8 @@ func newImageDestination(sys *types.SystemContext, imageRef storageReference) (*
 			SignatureSizes:  []int{},
 			SignaturesSizes: make(map[digest.Digest][]int),
 		},
-		indexToStorageID: make(map[int]string),
+		indexToStorageID:          make(map[int]string),
+		indexToStorageIDIsChainID: make(map[int]bool),
 		lockProtected: storageImageDestinationLockProtected{
 			indexToAddedLayerInfo: make(map[int]addedLayerInfo),
 
@@ -1031,6 +1036,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	}
 
 	var parentLayer string // "" if no parent
+	parentIsChainID := false
 	if index != 0 {
 		// s.indexToStorageID can only be written by this function, and our caller
 		// is responsible for ensuring it can be only be called by *one* goroutine at any
@@ -1040,10 +1046,12 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 			return false, fmt.Errorf("Internal error: commitLayer called with previous layer %d not committed yet", index-1)
 		}
 		parentLayer = prev
+		parentIsChainID = s.indexToStorageIDIsChainID[index-1]
 	}
 
 	if info.emptyLayer {
 		s.indexToStorageID[index] = parentLayer
+		s.indexToStorageIDIsChainID[index] = parentIsChainID
 		return false, nil
 	}
 
@@ -1114,6 +1122,17 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		}
 	}
 
+	useLegacyID := false
+	if trusted.layerIdentifiedByTOC {
+		useLegacyID = trusted.tocDigest.Algorithm() == digest.SHA256
+	} else {
+		useLegacyID = trusted.diffID.Algorithm() == digest.SHA256
+	}
+	legacyID := ""
+	if useLegacyID {
+		legacyID = legacyChainID(parentLayer, parentIsChainID, trusted)
+	}
+
 	store := s.imageRef.transport.store
 	var layers []storage.Layer
 	var err2 error
@@ -1125,22 +1144,21 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	if err2 == nil && len(layers) > 0 {
 		// There's already a layer that should have the right contents, just reuse it.
 		s.indexToStorageID[index] = layers[0].ID
+		s.indexToStorageIDIsChainID[index] = legacyID != "" && layers[0].ID == legacyID
 		return false, nil
 	}
 
-	legacyID := legacyChainID(parentLayer, trusted)
-	if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
-		// This is a record created by an older version. Reuse it.
-		s.indexToStorageID[index] = layer.ID
-		return false, nil
+	if legacyID != "" {
+		if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
+			// This is a record created by an older version. Reuse it.
+			s.indexToStorageID[index] = layer.ID
+			s.indexToStorageIDIsChainID[index] = true
+			return false, nil
+		}
 	}
 
 	newLayerID := legacyID
-	if trusted.layerIdentifiedByTOC {
-		if trusted.tocDigest.Algorithm() != digest.SHA256 {
-			newLayerID = stringid.GenerateRandomID()
-		}
-	} else if trusted.diffID.Algorithm() != digest.SHA256 {
+	if newLayerID == "" {
 		newLayerID = stringid.GenerateRandomID()
 	}
 
@@ -1152,12 +1170,18 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		return true, nil
 	}
 	s.indexToStorageID[index] = layer.ID
+	s.indexToStorageIDIsChainID[index] = legacyID != "" && layer.ID == legacyID
 	return false, nil
 }
 
-// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty parentID, trusted).
+// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty
+// parentID, trusted), or "" if no historical ID is applicable because the parent
+// is not itself a chain ID.
 // It is still used to preserve SHA-256 layer IDs and to find records created by older versions.
-func legacyChainID(parentID string, trusted trustedLayerIdentityData) string {
+func legacyChainID(parentID string, parentIsChainID bool, trusted trustedLayerIdentityData) string {
+	if parentID != "" && !parentIsChainID {
+		return ""
+	}
 	var component string
 	mustHash := false
 	if trusted.layerIdentifiedByTOC {
