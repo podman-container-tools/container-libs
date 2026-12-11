@@ -1159,6 +1159,10 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 	newLayerID := legacyID
 	if newLayerID == "" {
+		// FIXME: Instead of generating a random ID here and hoping it doesn't
+		// collide, pass "" to c/storage and let it generate a known-unique ID
+		// while holding its lock (as create() does).  That requires extending
+		// the layer creation APIs, notably the additional-layer PutAs path.
 		newLayerID = stringid.GenerateRandomID()
 	}
 
