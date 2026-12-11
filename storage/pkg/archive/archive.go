@@ -1127,7 +1127,7 @@ func tarWithOptionsTo(dest io.Writer, srcPath string, options *TarOptions) (resu
 		if walkRoot == "" {
 			walkRoot = "."
 		}
-		if err := fs.WalkDir(root.FS(), walkRoot, func(fsFilePath string, d fs.DirEntry, err error) error {
+		if err := rootCache.WalkDir(walkRoot, func(fsFilePath string, d fs.DirEntry, err error) error {
 			if err != nil {
 				logrus.Errorf("Tar: Can't stat file %q in %q to tar: %s", fsFilePath, root.Name(), err)
 				return nil

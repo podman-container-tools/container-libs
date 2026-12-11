@@ -136,6 +136,39 @@ func BenchmarkCached(b *testing.B) {
 	}
 }
 
+// BenchmarkCachedCustomReadDir measures the effect of the root lookup cache
+// when using a custom cache-aware ReadDir implementation.
+func BenchmarkCachedCustomReadDir(b *testing.B) {
+	dir := benchmarkDir(b)
+
+	root, err := os.OpenRoot(dir)
+	require.NoError(b, err)
+	defer root.Close()
+	rootCache := NewCache(root)
+	defer rootCache.Close()
+
+	for b.Loop() {
+		err := rootCache.WalkDir(".", func(fsPath string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+
+			parentRoot, err := rootCache.RootForDir(path.Dir(fsPath))
+			require.NoError(b, err)
+			basename := path.Base(fsPath)
+			_, err = parentRoot.Readlink(basename)
+			assert.Error(b, err)
+			if !d.IsDir() {
+				contents, err := parentRoot.ReadFile(basename)
+				require.NoError(b, err)
+				assert.Equal(b, contents, []byte(fsPath))
+			}
+			return nil
+		})
+		require.NoError(b, err)
+	}
+}
+
 // walkDir recursively descends fullPath == parentRoot/basename, calling walkDirFn.
 // This is an internal implementation detail of rootedWalkDir.
 func rootedWalkDirFn(cache *Cache, fullPath string, parentRoot *os.Root, basename string, d fs.DirEntry, walkDirFn func(fsPath string, parentRoot *os.Root, basename string, d fs.DirEntry, err error) error) error {

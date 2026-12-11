@@ -177,7 +177,7 @@ func changes(layers []string, rw string, deleteConverter deleteChange, skipCondi
 	rootCache := rootlookupcache.NewCache(root)
 	defer rootCache.Close()
 
-	err = fs.WalkDir(root.FS(), ".", func(fsPath string, dirEntry fs.DirEntry, err error) error {
+	err = rootCache.WalkDir(".", func(fsPath string, dirEntry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
