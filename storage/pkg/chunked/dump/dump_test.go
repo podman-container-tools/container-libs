@@ -5,6 +5,8 @@ package dump
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,7 +235,7 @@ func TestDumpNode(t *testing.T) {
 		}
 		var foundErr error
 		for _, entry := range testCase.entries {
-			err := dumpNode(&buf, added, map[string]int{}, testCase.verityDigests, entry)
+			err := dumpNode(&buf, added, map[string]*minimal.FileMetadata{}, map[string]int{}, testCase.verityDigests, entry)
 			if err != nil {
 				foundErr = err
 			}
@@ -250,5 +252,36 @@ func TestDumpNode(t *testing.T) {
 				t.Errorf("for %s, got %q, want %q", testCase.name, actual, testCase.expected)
 			}
 		}
+	}
+}
+
+// A directory listed after its children must be dumped once, with its real metadata.
+func TestGenerateDumpDirAfterChildren(t *testing.T) {
+	toc := &minimal.TOC{
+		Version: 1,
+		Entries: []minimal.FileMetadata{
+			{Name: "parent/file", Type: minimal.TypeReg, Mode: 0o644, Size: 2357},
+			{Name: "parent/", Type: minimal.TypeDir, Mode: 0o700, UID: 1, GID: 2},
+		},
+	}
+	r, err := GenerateDump(toc, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("generating dump: %v", err)
+	}
+	var dirLines int
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "/parent ") {
+			dirLines++
+			if !strings.Contains(l, " 40700 1 1 2 ") {
+				t.Errorf("unexpected metadata for directory: %q", l)
+			}
+		}
+	}
+	if dirLines != 1 {
+		t.Errorf("expected one entry for /parent, got %d:\n%s", dirLines, out)
 	}
 }
