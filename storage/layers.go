@@ -532,8 +532,8 @@ type layerStore struct {
 	bycompressedsum            map[digest.Digest][]string
 	byuncompressedsum          map[digest.Digest][]string
 	bytocsum                   map[digest.Digest][]string
-	byparentanduncompressedsum map[layerDigestKey][]string
-	byparentandtocsum          map[layerDigestKey][]string
+	byParentAndUncompressedSum map[layerDigestKey][]string
+	byParentAndTOCSum          map[layerDigestKey][]string
 	layerspathsModified        [numLayerLocationIndex]time.Time
 
 	// FIXME: This field is only set when constructing layerStore, but locking rules of the driver
@@ -995,8 +995,8 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 	compressedsums := make(map[digest.Digest][]string)
 	uncompressedsums := make(map[digest.Digest][]string)
 	tocsums := make(map[digest.Digest][]string)
-	parentuncompressedsums := make(map[layerDigestKey][]string)
-	parenttocsums := make(map[layerDigestKey][]string)
+	parentUncompressedSums := make(map[layerDigestKey][]string)
+	parentTOCSums := make(map[layerDigestKey][]string)
 	var errorToResolveBySaving error // == nil; if there are multiple errors, this is one of them.
 	if r.lockfile.IsReadWrite() {
 		selinux.ClearLabels()
@@ -1022,11 +1022,11 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 		}
 		if layer.UncompressedDigest != "" {
 			key := layerDigestKey{parent: layer.Parent, digest: layer.UncompressedDigest}
-			parentuncompressedsums[key] = append(parentuncompressedsums[key], layer.ID)
+			parentUncompressedSums[key] = append(parentUncompressedSums[key], layer.ID)
 		}
 		if layer.TOCDigest != "" {
 			key := layerDigestKey{parent: layer.Parent, digest: layer.TOCDigest}
-			parenttocsums[key] = append(parenttocsums[key], layer.ID)
+			parentTOCSums[key] = append(parentTOCSums[key], layer.ID)
 		}
 		if layer.MountLabel != "" {
 			if err := selinux.ReserveLabelV2(layer.MountLabel); err != nil && !errors.Is(err, selinux.ErrMCSAlreadyExists) {
@@ -1058,8 +1058,8 @@ func (r *layerStore) load(lockedForWriting bool) (bool, error) {
 	r.bycompressedsum = compressedsums
 	r.byuncompressedsum = uncompressedsums
 	r.bytocsum = tocsums
-	r.byparentanduncompressedsum = parentuncompressedsums
-	r.byparentandtocsum = parenttocsums
+	r.byParentAndUncompressedSum = parentUncompressedSums
+	r.byParentAndTOCSum = parentTOCSums
 
 	// Load and merge information about which layers are mounted, and where.
 	if r.lockfile.IsReadWrite() {
@@ -2217,8 +2217,8 @@ func (r *layerStore) deleteInDigestMap(layer *Layer) {
 			r.byuncompressedsum[digest] = layers
 		}
 	}
-	updateParentDigestMap(&r.byparentanduncompressedsum, layer.Parent, layer.UncompressedDigest, "", layer.ID)
-	updateParentDigestMap(&r.byparentandtocsum, layer.Parent, layer.TOCDigest, "", layer.ID)
+	updateParentDigestMap(&r.byParentAndUncompressedSum, layer.Parent, layer.UncompressedDigest, "", layer.ID)
+	updateParentDigestMap(&r.byParentAndTOCSum, layer.Parent, layer.TOCDigest, "", layer.ID)
 }
 
 // Requires startWriting.
@@ -2692,8 +2692,8 @@ func (r *layerStore) setLayerDigests(layer *Layer, compressed, uncompressed, toc
 	updateDigestMap(&r.bycompressedsum, layer.CompressedDigest, compressed, layer.ID)
 	updateDigestMap(&r.byuncompressedsum, layer.UncompressedDigest, uncompressed, layer.ID)
 	updateDigestMap(&r.bytocsum, layer.TOCDigest, toc, layer.ID)
-	updateParentDigestMap(&r.byparentanduncompressedsum, layer.Parent, layer.UncompressedDigest, uncompressed, layer.ID)
-	updateParentDigestMap(&r.byparentandtocsum, layer.Parent, layer.TOCDigest, toc, layer.ID)
+	updateParentDigestMap(&r.byParentAndUncompressedSum, layer.Parent, layer.UncompressedDigest, uncompressed, layer.ID)
+	updateParentDigestMap(&r.byParentAndTOCSum, layer.Parent, layer.TOCDigest, toc, layer.ID)
 	layer.CompressedDigest = compressed
 	layer.UncompressedDigest = uncompressed
 	layer.TOCDigest = toc
@@ -2709,12 +2709,12 @@ func (r *layerStore) addLayerToDigestIndexes(layer *Layer) {
 	if layer.UncompressedDigest != "" {
 		r.byuncompressedsum[layer.UncompressedDigest] = append(r.byuncompressedsum[layer.UncompressedDigest], layer.ID)
 		key := layerDigestKey{parent: layer.Parent, digest: layer.UncompressedDigest}
-		r.byparentanduncompressedsum[key] = append(r.byparentanduncompressedsum[key], layer.ID)
+		r.byParentAndUncompressedSum[key] = append(r.byParentAndUncompressedSum[key], layer.ID)
 	}
 	if layer.TOCDigest != "" {
 		r.bytocsum[layer.TOCDigest] = append(r.bytocsum[layer.TOCDigest], layer.ID)
 		key := layerDigestKey{parent: layer.Parent, digest: layer.TOCDigest}
-		r.byparentandtocsum[key] = append(r.byparentandtocsum[key], layer.ID)
+		r.byParentAndTOCSum[key] = append(r.byParentAndTOCSum[key], layer.ID)
 	}
 }
 
@@ -3171,12 +3171,12 @@ func (r *layerStore) layersByParentAndDigestMap(m map[layerDigestKey][]string, p
 
 // Requires startReading or startWriting.
 func (r *layerStore) layersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
-	return r.layersByParentAndDigestMap(r.byparentanduncompressedsum, parent, d)
+	return r.layersByParentAndDigestMap(r.byParentAndUncompressedSum, parent, d)
 }
 
 // Requires startReading or startWriting.
 func (r *layerStore) layersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
-	return r.layersByParentAndDigestMap(r.byparentandtocsum, parent, d)
+	return r.layersByParentAndDigestMap(r.byParentAndTOCSum, parent, d)
 }
 
 // Requires startWriting.
