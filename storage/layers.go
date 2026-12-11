@@ -26,6 +26,7 @@ import (
 	"github.com/vbatts/tar-split/tar/storage"
 	drivers "go.podman.io/storage/drivers"
 	internalDriver "go.podman.io/storage/internal/driver"
+	"go.podman.io/storage/internal/rawfilelock"
 	"go.podman.io/storage/internal/tempdir"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
@@ -41,6 +42,7 @@ import (
 
 const (
 	tarSplitSuffix = ".tar-split.gz"
+	pinSuffix      = ".pin.lock"
 	// tempDirPath is the subdirectory name used for storing temporary directories during layer deletion
 	tempDirPath    = "tmp"
 	incompleteFlag = "incomplete"
@@ -366,6 +368,15 @@ type rwLayerStore interface {
 
 	// deleteWhileHoldingLock deletes a layer with the specified name or ID.
 	deleteWhileHoldingLock(id string) error
+
+	// diffPinned returns the same stream as Diff, but pins the layer until the reader is closed so it can't be
+	// deleted meanwhile; the caller can then release the store lock while it reads. Where the stream would need a
+	// mount it fails with errUseLockedDiff, and the caller falls back to Diff under the write lock.
+	diffPinned(from, to string, options *DiffOptions) (io.ReadCloser, error)
+
+	// isPinned reports whether diffPinned, in this or another process, is reading the layer; deleting it then
+	// would pull a copy's source from under it.
+	isPinned(id string) (bool, error)
 
 	// deferredDelete deletes a layer with the specified name or ID.
 	// This removal happen immediately (the layer is no longer usable),
@@ -871,6 +882,8 @@ func (r *layerStore) GarbageCollect() error {
 		var id string
 		var isDataDir bool
 		if idPart, ok := strings.CutSuffix(name, tarSplitSuffix); ok {
+			id = idPart
+		} else if idPart, ok := strings.CutSuffix(name, pinSuffix); ok {
 			id = idPart
 		} else if stringid.ValidateID(name) == nil {
 			id = name
@@ -2157,6 +2170,11 @@ func (r *layerStore) internalDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 	if err := tempDirectory.StageDeletion(r.datadir(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return cleanFunctions, err
 	}
+	// Nobody holds the pin, and new pins need the store lock; lockfile reopens the path on its next lock.
+	// A pin file left behind is harmless, and GarbageCollect removes it.
+	if err := os.Remove(r.pinPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logrus.Warnf("Failed to remove pin of layer %s: %v", id, err)
+	}
 	delete(r.byid, id)
 	for _, name := range layer.Names {
 		delete(r.byname, name)
@@ -2216,6 +2234,9 @@ func (r *layerStore) deferredDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 		return nil, ErrLayerUnknown
 	}
 	id = layer.ID
+	if err := checkNotPinned(r, id); err != nil {
+		return nil, err
+	}
 	// The layer may already have been explicitly unmounted, but if not, we
 	// should try to clean that up before we start deleting anything at the
 	// driver level.
@@ -2233,6 +2254,141 @@ func (r *layerStore) deferredDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 		return cleanFunctions, err
 	}
 	return cleanFunctions, r.saveFor(layer, false)
+}
+
+// errUseLockedDiff means a layer can't be read pinned, and the caller must read it with Diff under the write lock.
+var errUseLockedDiff = errors.New("layer must be read under the store write lock")
+
+// refCountedLock is a pin file this process has open and locked for reading, and how many readers hold it.
+type refCountedLock struct {
+	fd      rawfilelock.FileHandle
+	readers int
+}
+
+// pinFiles holds this process's pins. fcntl locks belong to the process, and closing any descriptor of a file drops
+// all of them, so there is one pinFiles per process, and it opens each pin file once, only while a reader holds it.
+type pinFiles struct {
+	mu   sync.Mutex
+	pins map[string]*refCountedLock // by pin path
+}
+
+var layerPinFiles = pinFiles{pins: map[string]*refCountedLock{}}
+
+// pin adds a reader to the pin at path, locking the file for reading on the first one.
+func (p *pinFiles) pin(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pin, ok := p.pins[path]; ok {
+		pin.readers++
+		return nil
+	}
+	fd, err := rawfilelock.OpenLock(path, false)
+	if err != nil {
+		return err
+	}
+	if err := rawfilelock.TryLockFile(fd, rawfilelock.ReadLock); err != nil {
+		rawfilelock.CloseHandle(fd)
+		return err
+	}
+	p.pins[path] = &refCountedLock{fd: fd, readers: 1}
+	return nil
+}
+
+// unpin removes a reader from the pin at path, closing the file after the last one.
+func (p *pinFiles) unpin(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pin := p.pins[path]
+	pin.readers--
+	if pin.readers == 0 {
+		rawfilelock.UnlockAndCloseHandle(pin.fd)
+		delete(p.pins, path)
+	}
+}
+
+// pinned reports whether a reader in any process holds the pin at path.
+func (p *pinFiles) pinned(path string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.pins[path]; ok {
+		return true, nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	// This process does not have the file open, so closing it here drops no pin of ours.
+	fd, err := rawfilelock.OpenLock(path, false)
+	if err != nil {
+		return false, err
+	}
+	defer rawfilelock.UnlockAndCloseHandle(fd)
+	return rawfilelock.TryLockFile(fd, rawfilelock.WriteLock) != nil, nil
+}
+
+// pinPath is next to layers.lock, so every process that can delete the layer sees the pin.
+func (r *layerStore) pinPath(id string) string {
+	return filepath.Join(r.layerdir, id+pinSuffix)
+}
+
+// diffPinned pins the layer with a shared lock on a per-layer file, which the kernel drops if the process dies.
+//
+// Requires startReading or startWriting.
+func (r *layerStore) diffPinned(from, to string, options *DiffOptions) (io.ReadCloser, error) {
+	layer, ok := r.lookup(to)
+	if !ok {
+		return nil, ErrLayerUnknown
+	}
+	// Without tar-split (a container's layer) the stream needs the driver's Diff, so don't leave a pin file for it.
+	if _, err := os.Stat(r.tspath(layer.ID)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("layer %s has no tar-split metadata: %w", layer.ID, errUseLockedDiff)
+		}
+		return nil, err
+	}
+	// A pin that can't be taken falls back to Diff under the write lock, which blocks other users of the store.
+	// isPinned locks a pin file for writing only under the store write lock, so this fails only if it can't be opened.
+	path := r.pinPath(layer.ID)
+	if err := layerPinFiles.pin(path); err != nil {
+		logrus.Debugf("Reading layer %s under the store lock, cannot pin it: %v", layer.ID, err)
+		return nil, fmt.Errorf("pinning layer %s: %w: %w", layer.ID, err, errUseLockedDiff)
+	}
+	rc, err := r.diff(from, to, options, true)
+	if err != nil {
+		layerPinFiles.unpin(path)
+		return nil, err
+	}
+	// Unpinning twice would drop another reader's pin.
+	var unpin sync.Once
+	return ioutils.NewReadCloserWrapper(rc, func() error {
+		defer unpin.Do(func() { layerPinFiles.unpin(path) })
+		return rc.Close()
+	}), nil
+}
+
+// isPinned implements rwLayerStore. New pins need the store lock, so holding it for writing keeps the answer valid.
+//
+// Requires startWriting.
+func (r *layerStore) isPinned(id string) (bool, error) {
+	layer, ok := r.lookup(id)
+	if !ok {
+		return false, nil
+	}
+	return layerPinFiles.pinned(r.pinPath(layer.ID))
+}
+
+// checkNotPinned fails with ErrLayerBeingRead if diffPinned is reading the layer.
+func checkNotPinned(r rwLayerStore, id string) error {
+	pinned, err := r.isPinned(id)
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return fmt.Errorf("layer %s: %w", id, ErrLayerBeingRead)
+	}
+	return nil
 }
 
 // Requires startReading or startWriting.
@@ -2343,7 +2499,7 @@ func (s *simpleGetCloser) Close() error {
 }
 
 // LOCKING BUG: See the comments in layerStore.Diff
-func (r *layerStore) newFileGetter(id string) (drivers.FileGetCloser, error) {
+func (r *layerStore) newFileGetter(id string, noMount bool) (drivers.FileGetCloser, error) {
 	if getter, ok := r.driver.(drivers.DiffGetterDriver); ok {
 		fgc, err := getter.DiffGetter(id)
 		if err != nil {
@@ -2352,6 +2508,9 @@ func (r *layerStore) newFileGetter(id string) (drivers.FileGetCloser, error) {
 		if fgc != nil {
 			return fgc, nil
 		}
+	}
+	if noMount {
+		return nil, fmt.Errorf("reading layer %s needs a mount: %w", id, errUseLockedDiff)
 	}
 
 	path, err := r.Mount(id, drivers.MountOpts{Options: []string{"ro"}})
@@ -2388,6 +2547,13 @@ func writeCompressedDataGoroutine(pwriter *io.PipeWriter, compressor io.WriteClo
 // NOTE: Overlay’s implementation assumes use of an exclusive lock over the primary layer store,
 // see drivers/overlay.Driver.getMergedDir.
 func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser, error) {
+	return r.diff(from, to, options, false)
+}
+
+// diff implements Diff. With noMount, for a layer the caller has checked has tar-split, it fails with
+// errUseLockedDiff where the stream would need to mount the layer or use the graph driver's Diff, so that the
+// caller can read it after releasing the store lock.
+func (r *layerStore) diff(from, to string, options *DiffOptions, noMount bool) (io.ReadCloser, error) {
 	var metadata storage.Unpacker
 
 	from, to, fromLayer, toLayer, err := r.findParentAndLayer(from, to)
@@ -2423,6 +2589,9 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 	}
 
 	if from != toLayer.Parent {
+		if noMount {
+			return nil, fmt.Errorf("diff of layer %s against a layer other than its parent: %w", to, errUseLockedDiff)
+		}
 		diff, err := r.driver.Diff(to, r.layerMappings(toLayer), from, r.layerMappings(fromLayer), toLayer.MountLabel)
 		if err != nil {
 			return nil, err
@@ -2432,6 +2601,10 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 
 	if ad, ok := r.driver.(drivers.AdditionalLayerStoreDriver); ok {
 		if aLayer, err := ad.LookupAdditionalLayerByID(to); err == nil {
+			if noMount {
+				aLayer.Release()
+				return nil, fmt.Errorf("layer %s is an additional layer: %w", to, errUseLockedDiff)
+			}
 			// This is an additional layer. We leverage blob API for acquiring the reproduced raw blob.
 			info, err := aLayer.Info()
 			if err != nil {
@@ -2500,7 +2673,7 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 
 	// LOCKING BUG: With btrfs and zfs graph drivers), this uses r.Mount() and r.unmount() holding layerStore only locked for reading
 	// but they modify in-memory state.
-	fgetter, err := r.newFileGetter(to)
+	fgetter, err := r.newFileGetter(to, noMount)
 	if err != nil {
 		errs := fmt.Errorf("creating file-getter: %w", err)
 		if err := decompressor.Close(); err != nil {
@@ -2617,6 +2790,9 @@ func updateDigestMap(m *map[digest.Digest][]string, oldvalue, newvalue digest.Di
 
 // Requires startWriting.
 func (r *layerStore) ApplyDiff(to string, diff io.Reader) (size int64, err error) {
+	if err := checkNotPinned(r, to); err != nil {
+		return -1, err
+	}
 	return r.applyDiffWithOptions(to, nil, diff)
 }
 
