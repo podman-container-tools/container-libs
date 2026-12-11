@@ -1372,12 +1372,18 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 	defer file.Close()
 	// Build the new layer using the diff, regardless of where it came from.
 	// TODO: This can take quite some time, and should ideally be cancellable using ctx.Done().
-	layer, _, err := s.imageRef.transport.store.PutLayer(newLayerID, parentLayer, nil, "", false, &storage.LayerOptions{
+	layerOptions := &storage.LayerOptions{
 		OriginalDigest: trustedOriginalDigest,
 		OriginalSize:   trustedOriginalSize, // nil in many cases
 		// This might be "" if trusted.layerIdentifiedByTOC; in that case PutLayer will compute the value from the stream.
 		UncompressedDigest: trusted.diffID,
-	}, file)
+	}
+	if trusted.layerIdentifiedByTOC {
+		// Preserve the TOC identity of the re-imported layer, so it remains
+		// findable by LayersByTOCDigest for future partial pulls.
+		layerOptions.TOCDigest = trusted.tocDigest
+	}
+	layer, _, err := s.imageRef.transport.store.PutLayer(newLayerID, parentLayer, nil, "", false, layerOptions, file)
 	if err != nil && !errors.Is(err, storage.ErrDuplicateID) {
 		return nil, fmt.Errorf("adding layer with blob %s: %w", trusted.logString(), err)
 	}
