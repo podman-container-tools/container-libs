@@ -213,12 +213,16 @@ type Store interface {
 	// specified), with the specified layer (or no layer) as its parent,
 	// and with optional names.  (The writeable flag is ignored.)
 	//
-	// CreateLayer records no contents: the new layer has no
-	// UncompressedDigest or TOCDigest, so it cannot be found by
-	// LayersWithParentAndUncompressedDigest or LayersWithParentAndTOCDigest
-	// and is not reused by content. This is appropriate for writable container
-	// layers. To create a reusable image layer, use PutLayer or
-	// ApplyStagedLayer with the contents, or set the digest in options.
+	// CreateLayer records no contents of its own.  To create a reusable image
+	// layer, use PutLayer or ApplyStagedLayer with the contents.
+	//
+	// CreateLayer is mostly deprecated: the layer becomes visible in the store
+	// before any contents are applied, and could be consumed in that state.  In
+	// particular, do not use CreateLayer followed by ApplyDiff; prefer the
+	// atomic PutLayer / ApplyStagedLayer APIs.
+	//
+	// Digest fields in LayerOptions are currently still recorded even though
+	// there are no contents to verify them against; do not rely on that.
 	CreateLayer(id, parent string, names []string, mountLabel string, writeable bool, options *LayerOptions) (*Layer, error)
 
 	// PutLayer combines the functions of CreateLayer and ApplyDiff,
