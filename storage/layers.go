@@ -240,6 +240,7 @@ type applyDiffResult struct {
 	compressionType    archive.Compression
 	uncompressedDigest digest.Digest
 	uncompressedSize   int64
+	tocDigest          digest.Digest
 	// size of the data, including the full size of sparse files, and excluding all metadata
 	// It is neither compressedSize nor uncompressedSize.
 	// The use case for this seems unclear, it gets returned in PutLayer() but in the Podman
@@ -1618,13 +1619,18 @@ func (r *layerStore) create(id string, parentLayer *Layer, names []string, mount
 	} else {
 		templateIDMappings = &idtools.IDMappings{}
 	}
+	// Caller-provided digests are recorded on the initial layer record only
+	// when no contents are applied.  When contents are applied, applyDiff or
+	// applyDiffFromStagingDirectory sets the digests instead.
 	layerTOCDigest := templateTOCDigest
-	if moreOptions.TOCDigest != "" {
-		layerTOCDigest = moreOptions.TOCDigest
-	}
 	layerUncompressedDigest := templateUncompressedDigest
-	if moreOptions.UncompressedDigest != "" {
-		layerUncompressedDigest = moreOptions.UncompressedDigest
+	if contents == nil {
+		if moreOptions.TOCDigest != "" {
+			layerTOCDigest = moreOptions.TOCDigest
+		}
+		if moreOptions.UncompressedDigest != "" {
+			layerUncompressedDigest = moreOptions.UncompressedDigest
+		}
 	}
 	if mountLabel != "" {
 		if err := selinux.ReserveLabelV2(mountLabel); err != nil && !errors.Is(err, selinux.ErrMCSAlreadyExists) {
@@ -2824,6 +2830,9 @@ func applyDiff(layerOptions *LayerOptions, diff io.Reader, tarSplitFile *os.File
 	defragmented := io.MultiReader(bytes.NewReader(header[:n]), diff)
 
 	result := applyDiffResult{}
+	if layerOptions != nil {
+		result.tocDigest = layerOptions.TOCDigest
+	}
 
 	var compressedDigester, uncompressedDigester digest.Digester // = nil
 	if layerOptions != nil && layerOptions.OriginalDigest != "" &&
@@ -2997,7 +3006,7 @@ func (r *layerStore) applyDiffWithOptions(to string, layerOptions *LayerOptions,
 
 // Requires startWriting.
 func (r *layerStore) applyDiffResultToLayer(layer *Layer, result *applyDiffResult) {
-	r.setLayerDigests(layer, result.compressedDigest, result.uncompressedDigest, layer.TOCDigest)
+	r.setLayerDigests(layer, result.compressedDigest, result.uncompressedDigest, result.tocDigest)
 	layer.CompressedSize = result.compressedSize
 	layer.UncompressedSize = result.uncompressedSize
 	layer.CompressionType = result.compressionType
