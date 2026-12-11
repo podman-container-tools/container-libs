@@ -332,13 +332,13 @@ type roLayerStore interface {
 	// specified uncompressed digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
 
-	// layersWithParentAndUncompressedDigest returns a slice of the layers
+	// layersByParentAndUncompressedDigest returns a slice of the layers
 	// with the specified parent ID and UncompressedDigest value recorded.
-	layersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
+	layersByParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
 
-	// layersWithParentAndTOCDigest returns a slice of the layers with the
+	// layersByParentAndTOCDigest returns a slice of the layers with the
 	// specified parent ID and TOCDigest value recorded.
-	layersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
+	layersByParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// Layers returns a slice of the known layers.
 	Layers() ([]Layer, error)
@@ -3169,12 +3169,12 @@ func (r *layerStore) layersByParentAndDigestMap(m map[layerDigestKey][]string, p
 }
 
 // Requires startReading or startWriting.
-func (r *layerStore) layersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
+func (r *layerStore) layersByParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
 	return r.layersByParentAndDigestMap(r.byParentAndUncompressedSum, parent, d)
 }
 
 // Requires startReading or startWriting.
-func (r *layerStore) layersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
+func (r *layerStore) layersByParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
 	return r.layersByParentAndDigestMap(r.byParentAndTOCSum, parent, d)
 }
 

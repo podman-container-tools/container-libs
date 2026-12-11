@@ -593,7 +593,7 @@ func TestDuplicateName(t *testing.T) {
 	topLayer, err := st.Layer(images[0].TopLayer)
 	require.NoError(t, err)
 	assert.Equal(t, layer.uncompressedDigest.Encoded(), topLayer.ID)
-	foundLayers, err := st.LayersWithParentAndUncompressedDigest("", layer.uncompressedDigest)
+	foundLayers, err := st.LayersByParentAndUncompressedDigest("", layer.uncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, foundLayers, 1)
 	assert.Equal(t, topLayer.ID, foundLayers[0].ID)
@@ -652,18 +652,18 @@ func TestLayerIdentityLookup(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, top.Parent)
 
-	rootLayers, err := st.LayersWithParentAndUncompressedDigest("", layer1.uncompressedDigest)
+	rootLayers, err := st.LayersByParentAndUncompressedDigest("", layer1.uncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, rootLayers, 1)
 	assert.Equal(t, top.Parent, rootLayers[0].ID)
 
-	childLayers, err := st.LayersWithParentAndUncompressedDigest(rootLayers[0].ID, layer2.uncompressedDigest)
+	childLayers, err := st.LayersByParentAndUncompressedDigest(rootLayers[0].ID, layer2.uncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, childLayers, 1)
 	assert.Equal(t, top.ID, childLayers[0].ID)
 
 	// TOC and uncompressed identities are separate universes.
-	_, err = st.LayersWithParentAndTOCDigest(rootLayers[0].ID, layer2.uncompressedDigest)
+	_, err = st.LayersByParentAndTOCDigest(rootLayers[0].ID, layer2.uncompressedDigest)
 	assert.ErrorIs(t, err, storage.ErrLayerUnknown)
 
 	// Re-pulling the same content reuses both records.

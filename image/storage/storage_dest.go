@@ -1124,9 +1124,9 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		var layers []storage.Layer
 		var err2 error
 		if trusted.layerIdentifiedByTOC {
-			layers, err2 = store.LayersWithParentAndTOCDigest(parentLayer, identity)
+			layers, err2 = store.LayersByParentAndTOCDigest(parentLayer, identity)
 		} else {
-			layers, err2 = store.LayersWithParentAndUncompressedDigest(parentLayer, identity)
+			layers, err2 = store.LayersByParentAndUncompressedDigest(parentLayer, identity)
 		}
 		if err2 == nil && len(layers) > 0 {
 			// There's already a layer that should have the right contents, just reuse it.

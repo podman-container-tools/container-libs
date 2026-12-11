@@ -240,7 +240,7 @@ type Store interface {
 	// If UncompressedDigest is empty and a diff is provided, c/storage computes
 	// it. TOCDigest cannot be derived from the diff and must be supplied. A
 	// layer recorded without either digest is not returned by
-	// LayersWithParentAnd*Digest. A supplied digest is trusted and must match
+	// LayersByParentAnd*Digest. A supplied digest is trusted and must match
 	// the contents.
 	//
 	// Note that we do some of this work in a child process.  The calling
@@ -413,7 +413,7 @@ type Store interface {
 	// It marks the layer for automatic removal if applying the diff fails for any reason.
 	//
 	// The UncompressedDigest and TOCDigest from the staged output are recorded
-	// on the layer, so it can be found by LayersWithParentAnd*Digest.
+	// on the layer, so it can be found by LayersByParentAnd*Digest.
 	ApplyStagedLayer(args ApplyStagedLayerOptions) (*Layer, error)
 
 	// CleanupStagedLayer cleanups the staging directory.  It can be used to cleanup the staging directory on errors
@@ -434,13 +434,13 @@ type Store interface {
 	// specified TOC digest value recorded for them.
 	LayersByTOCDigest(d digest.Digest) ([]Layer, error)
 
-	// LayersWithParentAndUncompressedDigest returns a slice of the layers with
+	// LayersByParentAndUncompressedDigest returns a slice of the layers with
 	// the specified parent ID and UncompressedDigest value recorded for them.
-	LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
+	LayersByParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
 
-	// LayersWithParentAndTOCDigest returns a slice of the layers with the
+	// LayersByParentAndTOCDigest returns a slice of the layers with the
 	// specified parent ID and TOCDigest value recorded for them.
-	LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
+	LayersByParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// LayerSize returns a cached approximation of the layer's size, or -1
 	// if we don't have a value on hand.
@@ -742,7 +742,7 @@ type LayerOptions struct {
 	// Use the default "" if this fields is not applicable or the value is not known.
 	//
 	// It is part of the layer's reuse identity: a layer recorded with this
-	// value can be found by LayersWithParentAndUncompressedDigest. If empty
+	// value can be found by LayersByParentAndUncompressedDigest. If empty
 	// while a diff is applied, c/storage computes it. If set, the value is
 	// trusted and must match the contents.
 	UncompressedDigest digest.Digest
@@ -751,7 +751,7 @@ type LayerOptions struct {
 	// layer is identified by this value together with its parent.
 	//
 	// It is a separate universe from UncompressedDigest: a layer recorded
-	// with TOCDigest is found by LayersWithParentAndTOCDigest, not by the
+	// with TOCDigest is found by LayersByParentAndTOCDigest, not by the
 	// uncompressed lookup.
 	TOCDigest digest.Digest
 	// True is the layer info can be treated as volatile
@@ -3553,19 +3553,19 @@ func (s *store) LayersByTOCDigest(d digest.Digest) ([]Layer, error) {
 	return s.layersByMappedDigest(func(r roLayerStore, d digest.Digest) ([]Layer, error) { return r.LayersByTOCDigest(d) }, d)
 }
 
-func (s *store) LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
-	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
-		return r.layersWithParentAndUncompressedDigest(parent, d)
+func (s *store) LayersByParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersByParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.layersByParentAndUncompressedDigest(parent, d)
 	})
 }
 
-func (s *store) LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
-	return s.layersWithParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
-		return r.layersWithParentAndTOCDigest(parent, d)
+func (s *store) LayersByParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error) {
+	return s.layersByParentAndMappedDigest(parent, d, func(r roLayerStore, parent string, d digest.Digest) ([]Layer, error) {
+		return r.layersByParentAndTOCDigest(parent, d)
 	})
 }
 
-func (s *store) layersWithParentAndMappedDigest(parent string, d digest.Digest,
+func (s *store) layersByParentAndMappedDigest(parent string, d digest.Digest,
 	m func(roLayerStore, string, digest.Digest) ([]Layer, error),
 ) ([]Layer, error) {
 	if err := d.Validate(); err != nil {

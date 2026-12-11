@@ -642,7 +642,7 @@ func TestLayerParentDigest(t *testing.T) {
 	root, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{UncompressedDigest: rootDiffID}, nil)
 	require.NoError(t, err)
 
-	layers, err := store.LayersWithParentAndUncompressedDigest("", rootDiffID)
+	layers, err := store.LayersByParentAndUncompressedDigest("", rootDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, root.ID, layers[0].ID)
@@ -658,12 +658,12 @@ func TestLayerParentDigest(t *testing.T) {
 	other, _, err := store.PutLayer("", otherParent.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
 	require.NoError(t, err)
 
-	layers, err = store.LayersWithParentAndUncompressedDigest(root.ID, childDiffID)
+	layers, err = store.LayersByParentAndUncompressedDigest(root.ID, childDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, child.ID, layers[0].ID)
 
-	layers, err = store.LayersWithParentAndUncompressedDigest(otherParent.ID, childDiffID)
+	layers, err = store.LayersByParentAndUncompressedDigest(otherParent.ID, childDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, other.ID, layers[0].ID)
@@ -672,17 +672,17 @@ func TestLayerParentDigest(t *testing.T) {
 	tocDigest := digest.Canonical.FromString("toc contents")
 	tocLayer, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{TOCDigest: tocDigest}, nil)
 	require.NoError(t, err)
-	layers, err = store.LayersWithParentAndTOCDigest("", tocDigest)
+	layers, err = store.LayersByParentAndTOCDigest("", tocDigest)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, tocLayer.ID, layers[0].ID)
-	_, err = store.LayersWithParentAndUncompressedDigest("", tocDigest)
+	_, err = store.LayersByParentAndUncompressedDigest("", tocDigest)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 
 	// A layer created without a digest is not found.
 	anonymous, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
 	require.NoError(t, err)
-	_, err = store.LayersWithParentAndUncompressedDigest("", digest.Canonical.FromString("missing"))
+	_, err = store.LayersByParentAndUncompressedDigest("", digest.Canonical.FromString("missing"))
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 
 	// A digest learned while applying a diff is indexed.
@@ -700,7 +700,7 @@ func TestLayerParentDigest(t *testing.T) {
 	updated, err := store.Layer(anonymous.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, updated.UncompressedDigest)
-	layers, err = store.LayersWithParentAndUncompressedDigest("", updated.UncompressedDigest)
+	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, anonymous.ID, layers[0].ID)
@@ -712,15 +712,15 @@ func TestLayerParentDigest(t *testing.T) {
 	updated, err = store.Layer(anonymous.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, oldDigest, updated.UncompressedDigest)
-	_, err = store.LayersWithParentAndUncompressedDigest("", oldDigest)
+	_, err = store.LayersByParentAndUncompressedDigest("", oldDigest)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
-	layers, err = store.LayersWithParentAndUncompressedDigest("", updated.UncompressedDigest)
+	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 
 	// Deleting a record removes it from the index.
 	require.NoError(t, store.DeleteLayer(child.ID))
-	_, err = store.LayersWithParentAndUncompressedDigest(root.ID, childDiffID)
+	_, err = store.LayersByParentAndUncompressedDigest(root.ID, childDiffID)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 
 	// Reopen the store to exercise loading the indexes from layers.json.
@@ -738,7 +738,7 @@ func TestLayerParentDigest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	layers, err = store.LayersWithParentAndUncompressedDigest("", rootDiffID)
+	layers, err = store.LayersByParentAndUncompressedDigest("", rootDiffID)
 	require.NoError(t, err)
 	require.Len(t, layers, 1)
 	assert.Equal(t, root.ID, layers[0].ID)
