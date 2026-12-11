@@ -743,8 +743,7 @@ type LayerOptions struct {
 	//
 	// It is part of the layer's reuse identity: a layer recorded with this
 	// value can be found by LayersByParentAndUncompressedDigest. If empty
-	// while a diff is applied, c/storage computes it. If set, the value is
-	// trusted and must match the contents.
+	// while a diff is applied, c/storage computes it.
 	UncompressedDigest digest.Digest
 	// TOCDigest specifies the digest of the chunked table of contents (TOC)
 	// of the layer. It cannot be derived from the tarstream. When set, the
