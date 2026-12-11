@@ -1115,24 +1115,17 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	}
 
 	store := s.imageRef.transport.store
-	identity := trusted.diffID
+	var layers []storage.Layer
+	var err2 error
 	if trusted.layerIdentifiedByTOC {
-		identity = trusted.tocDigest
+		layers, err2 = store.LayersByParentAndTOCDigest(parentLayer, trusted.tocDigest)
+	} else {
+		layers, err2 = store.LayersByParentAndUncompressedDigest(parentLayer, trusted.diffID)
 	}
-
-	if identity != "" {
-		var layers []storage.Layer
-		var err2 error
-		if trusted.layerIdentifiedByTOC {
-			layers, err2 = store.LayersByParentAndTOCDigest(parentLayer, identity)
-		} else {
-			layers, err2 = store.LayersByParentAndUncompressedDigest(parentLayer, identity)
-		}
-		if err2 == nil && len(layers) > 0 {
-			// There's already a layer that should have the right contents, just reuse it.
-			s.indexToStorageID[index] = layers[0].ID
-			return false, nil
-		}
+	if err2 == nil && len(layers) > 0 {
+		// There's already a layer that should have the right contents, just reuse it.
+		s.indexToStorageID[index] = layers[0].ID
+		return false, nil
 	}
 
 	legacyID := legacyChainID(parentLayer, trusted)
@@ -1143,7 +1136,11 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	}
 
 	newLayerID := legacyID
-	if identity != "" && identity.Algorithm() != digest.SHA256 {
+	if trusted.layerIdentifiedByTOC {
+		if trusted.tocDigest.Algorithm() != digest.SHA256 {
+			newLayerID = stringid.GenerateRandomID()
+		}
+	} else if trusted.diffID.Algorithm() != digest.SHA256 {
 		newLayerID = stringid.GenerateRandomID()
 	}
 
