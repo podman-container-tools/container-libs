@@ -632,6 +632,16 @@ func TestStoreDelete(t *testing.T) {
 	store.Free()
 }
 
+// assertOnlyLayerMatches asserts that a layer lookup returned exactly one layer
+// with the expected ID, and returns it for further assertions.
+func assertOnlyLayerMatches(t *testing.T, layers []Layer, err error, expectedID string) Layer {
+	t.Helper()
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	require.Equal(t, expectedID, layers[0].ID)
+	return layers[0]
+}
+
 func TestLayerParentDigest(t *testing.T) {
 	store := newTestStore(t, StoreOptions{})
 	defer func() {
@@ -643,10 +653,8 @@ func TestLayerParentDigest(t *testing.T) {
 	require.NoError(t, err)
 
 	layers, err := store.LayersByParentAndUncompressedDigest("", rootDiffID)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, root.ID, layers[0].ID)
-	assert.Equal(t, rootDiffID, layers[0].UncompressedDigest)
+	layer := assertOnlyLayerMatches(t, layers, err, root.ID)
+	assert.Equal(t, rootDiffID, layer.UncompressedDigest)
 
 	childDiffID := digest.Canonical.FromString("child contents")
 	child, _, err := store.PutLayer("", root.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
@@ -659,23 +667,17 @@ func TestLayerParentDigest(t *testing.T) {
 	require.NoError(t, err)
 
 	layers, err = store.LayersByParentAndUncompressedDigest(root.ID, childDiffID)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, child.ID, layers[0].ID)
+	assertOnlyLayerMatches(t, layers, err, child.ID)
 
 	layers, err = store.LayersByParentAndUncompressedDigest(otherParent.ID, childDiffID)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, other.ID, layers[0].ID)
+	assertOnlyLayerMatches(t, layers, err, other.ID)
 
-	// TOC and uncompressed identities are separate universes.
+	// TOC and uncompressed digests are distinct lookup keys.
 	tocDigest := digest.Canonical.FromString("toc contents")
 	tocLayer, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{TOCDigest: tocDigest}, nil)
 	require.NoError(t, err)
 	layers, err = store.LayersByParentAndTOCDigest("", tocDigest)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, tocLayer.ID, layers[0].ID)
+	assertOnlyLayerMatches(t, layers, err, tocLayer.ID)
 	_, err = store.LayersByParentAndUncompressedDigest("", tocDigest)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 
@@ -701,9 +703,7 @@ func TestLayerParentDigest(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, updated.UncompressedDigest)
 	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, anonymous.ID, layers[0].ID)
+	assertOnlyLayerMatches(t, layers, err, anonymous.ID)
 
 	// A changed digest removes the old index entry and adds the new one.
 	oldDigest := updated.UncompressedDigest
@@ -715,8 +715,7 @@ func TestLayerParentDigest(t *testing.T) {
 	_, err = store.LayersByParentAndUncompressedDigest("", oldDigest)
 	assert.ErrorIs(t, err, ErrLayerUnknown)
 	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
+	assertOnlyLayerMatches(t, layers, err, anonymous.ID)
 
 	// Deleting a record removes it from the index.
 	require.NoError(t, store.DeleteLayer(child.ID))
@@ -739,9 +738,7 @@ func TestLayerParentDigest(t *testing.T) {
 	require.NoError(t, err)
 
 	layers, err = store.LayersByParentAndUncompressedDigest("", rootDiffID)
-	require.NoError(t, err)
-	require.Len(t, layers, 1)
-	assert.Equal(t, root.ID, layers[0].ID)
+	assertOnlyLayerMatches(t, layers, err, root.ID)
 }
 
 func TestCreateImagePullUpByMatchingDigest(t *testing.T) {
