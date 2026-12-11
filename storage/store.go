@@ -436,18 +436,10 @@ type Store interface {
 
 	// LayersWithParentAndUncompressedDigest returns a slice of the layers with
 	// the specified parent ID and UncompressedDigest value recorded for them.
-	//
-	// Only layers whose UncompressedDigest was recorded at creation, or learned
-	// while applying a diff, are returned. Layers created without contents, or
-	// identified only by TOCDigest, are not part of this universe. parent is
-	// the ID of the parent layer record, not a digest.
 	LayersWithParentAndUncompressedDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// LayersWithParentAndTOCDigest returns a slice of the layers with the
 	// specified parent ID and TOCDigest value recorded for them.
-	//
-	// This is the TOC universe: layers recorded only with UncompressedDigest
-	// are not returned here. parent is the ID of the parent layer record.
 	LayersWithParentAndTOCDigest(parent string, d digest.Digest) ([]Layer, error)
 
 	// LayerSize returns a cached approximation of the layer's size, or -1
