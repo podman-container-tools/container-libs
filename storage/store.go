@@ -413,9 +413,7 @@ type Store interface {
 	// It marks the layer for automatic removal if applying the diff fails for any reason.
 	//
 	// The UncompressedDigest and TOCDigest from the staged output are recorded
-	// on the layer, so it can be found by LayersWithParentAnd*Digest. Callers
-	// must not clear them: without them the layer is not found by those
-	// lookups.
+	// on the layer, so it can be found by LayersWithParentAnd*Digest.
 	ApplyStagedLayer(args ApplyStagedLayerOptions) (*Layer, error)
 
 	// CleanupStagedLayer cleanups the staging directory.  It can be used to cleanup the staging directory on errors
