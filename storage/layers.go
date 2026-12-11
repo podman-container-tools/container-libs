@@ -2210,19 +2210,9 @@ func (r *layerStore) internalDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 
 // Requires startWriting.
 func (r *layerStore) deleteInDigestMap(layer *Layer) {
-	id := layer.ID
-	for digest, layers := range r.bycompressedsum {
-		if i := slices.Index(layers, id); i != -1 {
-			layers = slices.Delete(layers, i, i+1)
-			r.bycompressedsum[digest] = layers
-		}
-	}
-	for digest, layers := range r.byuncompressedsum {
-		if i := slices.Index(layers, id); i != -1 {
-			layers = slices.Delete(layers, i, i+1)
-			r.byuncompressedsum[digest] = layers
-		}
-	}
+	updateDigestMap(&r.bycompressedsum, layer.CompressedDigest, "", layer.ID)
+	updateDigestMap(&r.byuncompressedsum, layer.UncompressedDigest, "", layer.ID)
+	updateDigestMap(&r.bytocsum, layer.TOCDigest, "", layer.ID)
 	updateParentDigestMap(&r.byParentAndUncompressedSum, layer.Parent, layer.UncompressedDigest, "", layer.ID)
 	updateParentDigestMap(&r.byParentAndTOCSum, layer.Parent, layer.TOCDigest, "", layer.ID)
 }
