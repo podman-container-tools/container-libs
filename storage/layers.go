@@ -1520,7 +1520,7 @@ func (r *layerStore) PutAdditionalLayer(id string, parentLayer *Layer, names []s
 	for _, name := range names { // names got from the additional layer store won't be used
 		r.byname[name] = layer
 	}
-	r.addLayerDigestIndexes(layer)
+	r.addLayerToDigestIndexes(layer)
 	if err := r.saveFor(layer, true); err != nil {
 		if e := r.deleteWhileHoldingLock(layer.ID); e != nil {
 			logrus.Errorf("While recovering from a failure to save layers, error deleting layer %#v: %v", id, e)
@@ -1782,7 +1782,7 @@ func (r *layerStore) create(id string, parentLayer *Layer, names []string, mount
 		// The layer creation content above would have updated the digest
 		// indexes for us, but if we used a template layer, we didn't call it,
 		// so add the new layer as candidates for searches by digest.
-		r.addLayerDigestIndexes(layer)
+		r.addLayerToDigestIndexes(layer)
 	}
 
 	delete(layer.Flags, incompleteFlag)
@@ -2699,10 +2699,10 @@ func (r *layerStore) setLayerDigests(layer *Layer, compressed, uncompressed, toc
 	layer.TOCDigest = toc
 }
 
-// addLayerDigestIndexes adds an already-populated layer to every digest index.
+// addLayerToDigestIndexes adds an already-populated layer to every digest index.
 //
 // Requires startWriting.
-func (r *layerStore) addLayerDigestIndexes(layer *Layer) {
+func (r *layerStore) addLayerToDigestIndexes(layer *Layer) {
 	if layer.CompressedDigest != "" {
 		r.bycompressedsum[layer.CompressedDigest] = append(r.bycompressedsum[layer.CompressedDigest], layer.ID)
 	}
