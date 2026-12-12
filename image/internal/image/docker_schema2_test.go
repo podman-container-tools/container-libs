@@ -17,8 +17,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
+	"go.podman.io/image/v5/internal/imagedestination/impl"
+	"go.podman.io/image/v5/internal/imagedestination/stubs"
+	"go.podman.io/image/v5/internal/private"
+	"go.podman.io/image/v5/internal/set"
+	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/internal/testing/mocks"
 	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/pkg/blobinfocache/none"
 	"go.podman.io/image/v5/types"
 )
 
@@ -316,18 +323,18 @@ func TestManifestSchema2Inspect(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestManifestSchema2UpdatedImageNeedsLayerDiffIDs(t *testing.T) {
+func TestManifestSchema2EditedImageNeedsLayerDiffIDs(t *testing.T) {
 	for _, m := range []genericManifest{
 		manifestSchema2FromFixture(t, mocks.ForbiddenImageSource{}, "schema2.json", false),
 		manifestSchema2FromComponentsLikeFixture(nil),
 	} {
-		assert.False(t, m.UpdatedImageNeedsLayerDiffIDs(types.ManifestUpdateOptions{
+		assert.False(t, m.EditedImageNeedsLayerDiffIDs(EditedImageEdits{
 			ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
 		}))
 	}
 }
 
-// schema2ImageSource is plausible enough for schema conversions in manifestSchema2.UpdatedImage() to work.
+// schema2ImageSource is plausible enough for schema conversions in manifestSchema2.editedImage() to work.
 type schema2ImageSource struct {
 	configBlobImageSource
 	ref reference.Named
@@ -366,8 +373,22 @@ func newSchema2ImageSource(t *testing.T, dockerRef string) *schema2ImageSource {
 }
 
 type memoryImageDest struct {
+	impl.Compat
+	stubs.NoPutBlobPartialInitialize
+
 	ref         reference.Named
 	storedBlobs map[digest.Digest][]byte
+}
+
+func newMemoryImageDest(ref reference.Named) *memoryImageDest {
+	dest := &memoryImageDest{
+		NoPutBlobPartialInitialize: stubs.NoPutBlobPartialRaw("memoryImageDest"),
+
+		ref:         ref,
+		storedBlobs: make(map[digest.Digest][]byte),
+	}
+	dest.Compat = impl.AddCompat(dest)
+	return dest
 }
 
 func (d *memoryImageDest) Reference() types.ImageReference {
@@ -406,22 +427,24 @@ func (d *memoryImageDest) HasThreadSafePutBlob() bool {
 	panic("Unexpected call to a mock function")
 }
 
-func (d *memoryImageDest) PutBlob(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, cache types.BlobInfoCache, isConfig bool) (types.BlobInfo, error) {
-	if d.storedBlobs == nil {
-		d.storedBlobs = make(map[digest.Digest][]byte)
-	}
-	if inputInfo.Digest == "" {
-		panic("inputInfo.Digest unexpectedly empty")
+func (d *memoryImageDest) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
+	if err != nil {
+		return private.UploadedBlob{}, err
 	}
 	contents, err := io.ReadAll(stream)
 	if err != nil {
-		return types.BlobInfo{}, err
+		return private.UploadedBlob{}, err
 	}
-	d.storedBlobs[inputInfo.Digest] = contents
-	return types.BlobInfo{Digest: inputInfo.Digest, Size: int64(len(contents))}, nil
+	blobDigest := digestAlgorithm.FromBytes(contents)
+	d.storedBlobs[blobDigest] = contents
+	return private.UploadedBlob{Digest: blobDigest, Size: int64(len(contents))}, nil
 }
 
-func (d *memoryImageDest) TryReusingBlob(context.Context, types.BlobInfo, types.BlobInfoCache, bool) (bool, types.BlobInfo, error) {
+func (d *memoryImageDest) TryReusingBlobWithOptions(context.Context, types.BlobInfo, private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
 	panic("Unexpected call to a mock function")
 }
 
@@ -429,17 +452,21 @@ func (d *memoryImageDest) PutManifest(context.Context, []byte, *digest.Digest) e
 	panic("Unexpected call to a mock function")
 }
 
-func (d *memoryImageDest) PutSignatures(ctx context.Context, signatures [][]byte, instanceDigest *digest.Digest) error {
+func (d *memoryImageDest) PutSignaturesWithFormat(context.Context, []signature.Signature, *digest.Digest) error {
 	panic("Unexpected call to a mock function")
 }
 
-func (d *memoryImageDest) Commit(context.Context, types.UnparsedImage) error {
+func (d *memoryImageDest) CommitWithOptions(context.Context, private.CommitOptions) error {
+	panic("Unexpected call to a mock function")
+}
+
+func (d *memoryImageDest) NoteOriginalOCIConfig(ociConfig *imgspecv1.Image, configErr error) error {
 	panic("Unexpected call to a mock function")
 }
 
 // modifiedLayerInfos returns two identical (but separately allocated) copies of
 // layers from input, where the size and digest of each item is predictably modified from the original in input.
-// (This is used to test ManifestUpdateOptions.LayerInfos handling.)
+// (This is used to test EditedImageEdits.LayerInfos handling.)
 func modifiedLayerInfos(t *testing.T, input []types.BlobInfo) ([]types.BlobInfo, []types.BlobInfo) {
 	modified := []types.BlobInfo{}
 	for _, blob := range input {
@@ -456,29 +483,48 @@ func modifiedLayerInfos(t *testing.T, input []types.BlobInfo) ([]types.BlobInfo,
 	return modified, cloned
 }
 
-func TestManifestSchema2UpdatedImage(t *testing.T) {
+func TestManifestSchema2EditedImage(t *testing.T) {
 	originalSrc := newSchema2ImageSource(t, "httpd:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
+	destInfo := EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
+	}
+
+	// ConfigInfo:
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
+		ConfigInfo: &ConfigInfoUpdate{
+			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Size:   42,
+			URLs:   []string{"https://example.com/config.json"},
+		},
+	}, destInfo)
+	require.NoError(t, err)
+	assert.Equal(t, types.BlobInfo{
+		Digest:    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Size:      42,
+		URLs:      []string{"https://example.com/config.json"},
+		MediaType: "application/octet-stream",
+	}, res.ConfigInfo())
 
 	// LayerInfos:
 	layerInfos := append(slices.Clone(original.LayerInfos()[1:]), original.LayerInfos()[0])
-	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos: layerInfos,
-	})
+	}, destInfo)
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, res.LayerInfos())
-	_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	_, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos: append(layerInfos, layerInfos[0]),
-	})
+	}, destInfo)
 	assert.Error(t, err)
 
 	// EmbeddedDockerReference:
 	// … is ignored
 	embeddedRef, err := reference.ParseNormalizedNamed("busybox")
 	require.NoError(t, err)
-	res, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		EmbeddedDockerReference: embeddedRef,
-	})
+	}, destInfo)
 	require.NoError(t, err)
 	nonEmbeddedRef, err := reference.ParseNormalizedNamed("notbusybox:notlatest")
 	require.NoError(t, err)
@@ -491,11 +537,12 @@ func TestManifestSchema2UpdatedImage(t *testing.T) {
 		manifest.DockerV2Schema1MediaType,
 		manifest.DockerV2Schema1SignedMediaType,
 	} {
-		_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		_, err = original.editedImage(context.Background(), EditedImageEdits{
 			ManifestMIMEType: mime,
-			InformationOnly: types.ManifestUpdateInformation{
-				Destination: &memoryImageDest{ref: originalSrc.ref},
-			},
+		}, EditedImageInfo{
+			Destination: newMemoryImageDest(originalSrc.ref),
+			Cache:       none.NoCache,
+			Digests:     digests.CanonicalDefault(),
 		})
 		assert.NoError(t, err, mime)
 	}
@@ -503,9 +550,9 @@ func TestManifestSchema2UpdatedImage(t *testing.T) {
 		manifest.DockerV2Schema2MediaType, // This indicates a confused caller, not a no-op
 		"this is invalid",
 	} {
-		_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+		_, err = original.editedImage(context.Background(), EditedImageEdits{
 			ManifestMIMEType: mime,
-		})
+		}, destInfo)
 		assert.Error(t, err, mime)
 	}
 
@@ -519,31 +566,60 @@ func TestManifestSchema2UpdatedImage(t *testing.T) {
 }
 
 func TestConvertToManifestOCI(t *testing.T) {
+	destInfo := EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
+	}
+
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
-	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
-	})
+	}, destInfo)
 	require.NoError(t, err)
 
-	convertedJSON, mt, err := res.Manifest(context.Background())
-	require.NoError(t, err)
+	mt := res.manifestMIMEType()
 	assert.Equal(t, imgspecv1.MediaTypeImageManifest, mt)
+	convertedJSON, err := res.serialize()
+	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedJSON, "schema2-to-oci1.json")
 
 	convertedConfig, err := res.ConfigBlob(context.Background())
 	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedConfig, "schema2-to-oci1-config.json")
 
+	// digests.Options are honored when converting the config
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Algorithm
+	}{
+		{digestsMustUse(t, digest.SHA512), digest.SHA512},
+		{digestsPrefer(t, digest.SHA512), digest.SHA512},
+		{digestsDefault(t, digest.SHA512), digest.SHA256}, // The algorithm from the existing digest is preferred.
+		{digestsMustUse(t, digest.SHA256), digest.SHA256},
+		{digestsPrefer(t, digest.SHA256), digest.SHA256},
+		{digestsDefault(t, digest.SHA256), digest.SHA256},
+		{digests.CanonicalDefault(), digest.SHA256},
+	} {
+		digestDestInfo := destInfo
+		digestDestInfo.Digests = c.digests
+		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
+		}, digestDestInfo)
+		require.NoError(t, err)
+
+		assert.Equal(t, c.expected, res.ConfigInfo().Digest.Algorithm(), c.digests)
+	}
+
 	// Conversion to OCI with encryption is possible.
-	res, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       layerInfosWithCryptoOperation(original.LayerInfos(), types.Encrypt),
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
-	})
+	}, destInfo)
 	require.NoError(t, err)
-	convertedJSON, mt, err = res.Manifest(context.Background())
-	require.NoError(t, err)
+	mt = res.manifestMIMEType()
 	assert.Equal(t, imgspecv1.MediaTypeImageManifest, mt)
+	convertedJSON, err = res.serialize()
+	require.NoError(t, err)
 	// Layers have been updated as expected
 	ociManifest, err := manifestOCI1FromManifest(originalSrc, convertedJSON)
 	require.NoError(t, err)
@@ -579,13 +655,16 @@ func TestConvertToManifestOCI(t *testing.T) {
 func TestConvertToManifestOCIAllMediaTypes(t *testing.T) {
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2-all-media-types.json", false)
-	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
+	}, EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
 	})
 	require.NoError(t, err)
-	convertedJSON, mt, err := res.Manifest(context.Background())
-	require.NoError(t, err)
+	mt := res.manifestMIMEType()
 	assert.Equal(t, imgspecv1.MediaTypeImageManifest, mt)
+	convertedJSON, err := res.serialize()
+	require.NoError(t, err)
 	assertJSONEqualsFixture(t, convertedJSON, "schema2-all-media-types-to-oci1.json")
 
 	convertedConfig, err := res.ConfigBlob(context.Background())
@@ -601,18 +680,21 @@ func TestConvertToOCIWithInvalidMIMEType(t *testing.T) {
 func TestConvertToManifestSchema1(t *testing.T) {
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
-	memoryDest := &memoryImageDest{ref: originalSrc.ref}
-	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	memoryDest := newMemoryImageDest(originalSrc.ref)
+	memoryDestInfo := EditedImageInfo{
+		Destination: memoryDest,
+		Cache:       none.NoCache,
+		Digests:     digests.CanonicalDefault(),
+	}
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		InformationOnly: types.ManifestUpdateInformation{
-			Destination: memoryDest,
-		},
-	})
+	}, memoryDestInfo)
 	require.NoError(t, err)
 
-	convertedJSON, mt, err := res.Manifest(context.Background())
-	require.NoError(t, err)
+	mt := res.manifestMIMEType()
 	assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+	convertedJSON, err := res.serialize()
+	require.NoError(t, err)
 
 	// schema2-to-schema1-by-docker.json is the result of asking the Docker Hub for a schema1 manifest,
 	// except that we have replaced "name" to verify that the ref from
@@ -624,18 +706,16 @@ func TestConvertToManifestSchema1(t *testing.T) {
 	// Conversion to schema1 together with changing LayerInfos works as expected (which requires
 	// handling schema1 empty layers):
 	updatedLayers, updatedLayersCopy := modifiedLayerInfos(t, original.LayerInfos())
-	res, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       updatedLayers,
 		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		InformationOnly: types.ManifestUpdateInformation{
-			Destination: memoryDest,
-		},
-	})
+	}, memoryDestInfo)
 	require.NoError(t, err)
 	assert.Equal(t, updatedLayersCopy, updatedLayers) // updatedLayers have not been modified in place
-	convertedJSON, mt, err = res.Manifest(context.Background())
-	require.NoError(t, err)
+	mt = res.manifestMIMEType()
 	assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+	convertedJSON, err = res.serialize()
+	require.NoError(t, err)
 	// Layers have been updated as expected
 	s1Manifest, err := manifestSchema1FromManifest(convertedJSON)
 	require.NoError(t, err)
@@ -657,23 +737,90 @@ func TestConvertToManifestSchema1(t *testing.T) {
 		{Digest: GzippedEmptyLayerDigest, Size: -1},
 	}, s1Manifest.LayerInfos())
 
+	// digests.Options are honored when uploading the empty layer
+	sha512EmptyLayerDigest := digest.SHA512.FromBytes(GzippedEmptyLayer)
+	for _, c := range []struct {
+		digests  digests.Options
+		expected digest.Digest
+	}{
+		{digestsMustUse(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsPrefer(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsDefault(t, digest.SHA512), sha512EmptyLayerDigest},
+		{digestsMustUse(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digestsPrefer(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digestsDefault(t, digest.SHA256), GzippedEmptyLayerDigest},
+		{digests.CanonicalDefault(), GzippedEmptyLayerDigest},
+	} {
+		digestDestInfo := memoryDestInfo
+		digestDestInfo.Digests = c.digests
+		clear(memoryDest.storedBlobs)
+
+		res, err = original.editedImage(context.Background(), EditedImageEdits{
+			ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
+		}, digestDestInfo)
+		require.NoError(t, err)
+		// The empty layer was uploaded using the expected digest, and nothing else was uploaded.
+		assert.Equal(t, map[digest.Digest][]byte{c.expected: GzippedEmptyLayer}, memoryDest.storedBlobs)
+		mt = res.manifestMIMEType()
+		assert.Equal(t, manifest.DockerV2Schema1SignedMediaType, mt)
+		convertedJSON, err = res.serialize()
+		require.NoError(t, err)
+		// Layers have been updated as expected
+		s1Manifest, err = manifestSchema1FromManifest(convertedJSON)
+		require.NoError(t, err)
+		assert.Equal(t, []types.BlobInfo{
+			{Digest: "sha256:6a5a5368e0c2d3e5909184fa28ddfd56072e7ff3ee9a945876f7eee5896ef5bb", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:1bbf5d58d24c47512e234a5623474acf65ae00d4d1414272a893204f44cc680c", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:8f5dc8a4b12c307ac84de90cdd9a7f3915d1be04c9388868ca118831099c67a9", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: "sha256:bbd6b22eb11afce63cc76f6bc41042d99f10d6024c96b655dafba930b8d25909", Size: -1},
+			{Digest: "sha256:960e52ecf8200cbd84e70eb2ad8678f4367e50d14357021872c10fa3fc5935fa", Size: -1},
+			{Digest: c.expected, Size: -1},
+			{Digest: c.expected, Size: -1},
+		}, s1Manifest.LayerInfos())
+	}
+
 	// Conversion to schema1 with encryption fails
-	_, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	_, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       layerInfosWithCryptoOperation(original.LayerInfos(), types.Encrypt),
 		ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		InformationOnly: types.ManifestUpdateInformation{
-			Destination: memoryDest,
-		},
-	})
+	}, memoryDestInfo)
 	assert.Error(t, err)
 
 	// FIXME? Test also the various failure cases, if only to see that we don't crash?
 }
 
+func TestV1IDFromBlobDigestAndComponents(t *testing.T) {
+	usedIDs := set.New[string]()
+	id1, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
+	require.NoError(t, err)
+	assert.Equal(t, "c062d9a693abb41c29d9fafa4d9c3f5952df91e5b6baa8a340aece4189fe44e3", id1)
+	id2, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", id1)
+	require.NoError(t, err)
+	assert.Equal(t, "51f81f50051f828fe3176fbb93dcb29a79f3f81c7075cd2ad4a8abc2dfc1e9ce", id2)
+	// Provide exactly the same inputs to trigger the "hash collision" code path.
+	id3, err := v1IDFromBlobDigestAndComponents(usedIDs, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", id1)
+	require.NoError(t, err)
+	assert.NotEqual(t, id1, id3)
+	assert.NotEqual(t, id2, id3)
+	assert.Len(t, id3, len(id2))
+}
+
 func TestConvertSchema2ToManifestOCIWithAnnotations(t *testing.T) {
+	destInfo := EditedImageInfo{
+		Digests: digests.CanonicalDefault(),
+	}
+
 	// Test when converting an image from schema 2 (which doesn't support certain fields like
 	// URLs, annotations, etc.) to an OCI image (which supports those fields),
-	// that UpdatedImage propagates the features to the converted manifest.
+	// that editedImage propagates the features to the converted manifest.
 	originalSrc := newSchema2ImageSource(t, "httpd-copy:latest")
 	original := manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
 	layerInfoOverwrites := []types.BlobInfo{
@@ -709,20 +856,20 @@ func TestConvertSchema2ToManifestOCIWithAnnotations(t *testing.T) {
 			MediaType: imgspecv1.MediaTypeImageLayerGzip,
 		},
 	}
-	res, err := original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 		LayerInfos:       layerInfoOverwrites,
-	})
+	}, destInfo)
 	require.NoError(t, err)
 	assert.Equal(t, res.LayerInfos(), layerInfoOverwrites)
 
 	// Doing this with schema2 should fail
 	originalSrc = newSchema2ImageSource(t, "httpd-copy:latest")
 	original = manifestSchema2FromFixture(t, originalSrc, "schema2.json", false)
-	res, err = original.UpdatedImage(context.Background(), types.ManifestUpdateOptions{
+	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: "",
 		LayerInfos:       layerInfoOverwrites,
-	})
+	}, destInfo)
 	require.NoError(t, err)
 	assert.NotEqual(t, res.LayerInfos(), layerInfoOverwrites)
 }
