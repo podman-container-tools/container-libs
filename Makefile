@@ -48,7 +48,7 @@ git-validation: .install.gitvalidation
 ifndef EPOCH_TEST_COMMIT
 	$(error EPOCH_TEST_COMMIT is empty)
 endif
-	git-validation $(if $(CI),,-q) -run DCO,short-subject,dangling-whitespace -range "$(EPOCH_TEST_COMMIT)..HEAD"
+	GIT_CHECK_EXCLUDE="./vendor" git-validation $(if $(CI),,-q) -run DCO,short-subject,dangling-whitespace -range "$(EPOCH_TEST_COMMIT)..HEAD"
 
 .PHONY: lint
 lint: .install.golangci-lint
@@ -62,19 +62,14 @@ fmt: .install.golangci-lint
 	@$(MAKE) -C image fmt
 	@$(MAKE) -C storage fmt
 
-.PHONY: tidy-in-container
-tidy-in-container:
-	podman run --privileged --rm --env HOME=/root -v `pwd`:/src -w /src golang make tidy
+.PHONY: vendor-in-container
+vendor-in-container:
+	podman run --privileged --rm --env HOME=/root -v `pwd`:/src -w /src golang make vendor
 
-# Keep go.mod/go.sum and the workspace in sync.
-#
-# Do not commit a vendor/ tree: these are libraries, not a leaf binary repo.
-# Downstream tools (Podman/Buildah/Skopeo/…) vendor or download modules on their
-# own. A root vendor/ under go.work also made Renovate PRs consistently wrong;
-# see https://github.com/podman-container-tools/container-libs/issues/438
-.PHONY: tidy
-tidy:
+.PHONY: vendor
+vendor:
 	@$(MAKE) -C common tidy
 	@$(MAKE) -C image tidy
 	@$(MAKE) -C storage tidy
+	$(GO) work vendor
 	$(GO) work sync

@@ -50,9 +50,8 @@
    *** Repository-specific configuration options ***
    *************************************************/
 
-  // No gomodVendor: this repo does not commit vendor/ (Go libraries; Renovate
-  // + go.work vendoring was unreliable). See README.md and issue #438.
   "postUpdateOptions": [
+    "gomodVendor",
     "gomodTidy"
   ],
 
