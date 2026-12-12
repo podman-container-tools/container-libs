@@ -158,39 +158,19 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 		stream = streamCopy
 	}
 
-	if inputInfo.Digest != "" {
-		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
-		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
-		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
-		if err != nil {
-			return private.UploadedBlob{}, err
-		}
-		if haveBlob {
-			return private.UploadedBlob{Digest: reusedInfo.Digest, Size: reusedInfo.Size}, nil
-		}
-	}
-
-	// FIXME? Chunked upload, progress reporting, etc.
-	uploadPath := fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref))
-	logrus.Debugf("Uploading %s", uploadPath)
-	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadPath, nil, nil, v2Auth, nil)
+	reusedBlob, uploadLocation, err := d.initiateBlobUpload(ctx, inputInfo, &options)
 	if err != nil {
 		return private.UploadedBlob{}, err
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusAccepted {
-		logrus.Debugf("Error initiating layer upload, response %#v", *res)
-		return private.UploadedBlob{}, fmt.Errorf("initiating layer upload to %s in %s: %w", uploadPath, d.c.registry, registryHTTPResponseToError(res))
-	}
-	uploadLocation, err := res.Location()
-	if err != nil {
-		return private.UploadedBlob{}, fmt.Errorf("determining upload URL: %w", err)
+	if reusedBlob != nil {
+		return *reusedBlob, nil
 	}
 
 	digester, stream := putblobdigest.DigestIfCanonicalUnknown(stream, inputInfo)
 	sizeCounter := &sizeCounter{}
 	stream = io.TeeReader(stream, sizeCounter)
 
+	// FIXME? Chunked upload
 	uploadLocation, err = func() (*url.URL, error) { // A scope for defer
 		uploadReader := uploadreader.NewUploadReader(stream)
 		// This error text should never be user-visible, we terminate only after makeRequestToResolvedURL
@@ -221,7 +201,7 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	locationQuery := uploadLocation.Query()
 	locationQuery.Set("digest", blobDigest.String())
 	uploadLocation.RawQuery = locationQuery.Encode()
-	res, err = d.c.makeRequestToResolvedURL(ctx, http.MethodPut, uploadLocation, map[string][]string{"Content-Type": {"application/octet-stream"}}, nil, -1, v2Auth, nil)
+	res, err := d.c.makeRequestToResolvedURL(ctx, http.MethodPut, uploadLocation, map[string][]string{"Content-Type": {"application/octet-stream"}}, nil, -1, v2Auth, nil)
 	if err != nil {
 		return private.UploadedBlob{}, err
 	}
@@ -234,6 +214,42 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	logrus.Debugf("Upload of layer %s complete", blobDigest)
 	options.Cache.RecordKnownLocation(d.ref.Transport(), bicTransportScope(d.ref), blobDigest, newBICLocationReference(d.ref))
 	return private.UploadedBlob{Digest: blobDigest, Size: sizeCounter.size}, nil
+}
+
+// initiateBlobUpload either determines that a blob for inputInfo already exists on the registry,
+// or initiates an upload for it.
+// Returns:
+// - uploadedBlob, nil, nil on reuse
+// - nil, uploadLocation, nil after successfully initiating an upload
+func (d *dockerImageDestination) initiateBlobUpload(ctx context.Context, inputInfo types.BlobInfo, options *private.PutBlobOptions) (*private.UploadedBlob, *url.URL, error) {
+	if inputInfo.Digest != "" {
+		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
+		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
+		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
+		if err != nil {
+			return nil, nil, err
+		}
+		if haveBlob {
+			return &private.UploadedBlob{Digest: reusedInfo.Digest, Size: reusedInfo.Size}, nil, nil
+		}
+	}
+
+	uploadPath := fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref))
+	logrus.Debugf("Uploading %s", uploadPath)
+	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadPath, nil, nil, v2Auth, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusAccepted {
+		logrus.Debugf("Error initiating layer upload, response %#v", *res)
+		return nil, nil, fmt.Errorf("initiating layer upload to %s in %s: %w", uploadPath, d.c.registry, registryHTTPResponseToError(res))
+	}
+	uploadLocation, err := res.Location()
+	if err != nil {
+		return nil, nil, fmt.Errorf("determining upload URL: %w", err)
+	}
+	return nil, uploadLocation, nil
 }
 
 // blobExists returns true iff repo contains a blob with digest, and if so, also its size.
