@@ -97,7 +97,7 @@ func (d *Destination) PutBlobWithOptions(ctx context.Context, stream io.Reader, 
 	// When the layer is decompressed, we also have to generate the digest on uncompressed data.
 	if inputInfo.Size == -1 || inputInfo.Digest == "" {
 		logrus.Debugf("docker tarfile: input with unknown size, streaming to disk first ...")
-		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.sysCtx, stream, &inputInfo)
+		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.sysCtx, stream, &inputInfo, digest.Canonical)
 		if err != nil {
 			return private.UploadedBlob{}, err
 		}
