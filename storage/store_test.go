@@ -783,7 +783,9 @@ func TestStoreDiffPinsLayerAcrossProcesses(t *testing.T) {
 	store := newTestStore(t, StoreOptions{})
 	t.Cleanup(func() { _, _ = store.Shutdown(true) })
 	layer := putTestLayer(t, store)
-	diff := openTestDiff(t, store, layer)
+	// Closing one of two readers must keep the other's lock: the pin file is opened once per process.
+	diff, closed := openTestDiff(t, store, layer), openTestDiff(t, store, layer)
+	closeTestDiff(t, closed)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

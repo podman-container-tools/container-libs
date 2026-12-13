@@ -2170,7 +2170,7 @@ func (r *layerStore) internalDelete(id string) ([]tempdir.CleanupTempDirFunc, er
 	if err := tempDirectory.StageDeletion(r.datadir(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return cleanFunctions, err
 	}
-	// Nobody holds the pin, and new pins need the store lock; lockfile reopens the path on its next lock.
+	// Nobody holds the pin, and new pins need the store lock, so no process has the file open.
 	// A pin file left behind is harmless, and GarbageCollect removes it.
 	if err := os.Remove(r.pinPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logrus.Warnf("Failed to remove pin of layer %s: %v", id, err)
@@ -2267,6 +2267,13 @@ type refCountedLock struct {
 
 // pinFiles holds this process's pins. fcntl locks belong to the process, and closing any descriptor of a file drops
 // all of them, so there is one pinFiles per process, and it opens each pin file once, only while a reader holds it.
+//
+// Unlike pkg/lockfile, an entry can be freed when its last reader leaves, because:
+//   - a caller never holds an entry: pin opens and locks in one step under mu, and unpin unlocks and closes in one,
+//     so a later pin can't find a second copy of a lock someone still uses;
+//   - readers only share the lock, so a count is all they need in this process, and nothing outlives the entry;
+//   - the only write lock is pinned's probe, on a descriptor of its own, taken under mu while this process holds none;
+//   - no other code opens a pin file; deleteLayer and GarbageCollect only remove it.
 type pinFiles struct {
 	mu   sync.Mutex
 	pins map[string]*refCountedLock // by pin path
