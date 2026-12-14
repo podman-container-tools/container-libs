@@ -419,13 +419,8 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
-	if _, err := options.Digests.Choose(digests.Situation{
-		Preexisting:                 info.Digest,
-		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
-		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
-	}); err != nil {
-		return false, private.ReusedBlob{}, err
-	}
+
+	// We can ignore d.sha256Only throughout: We always verify d.blobExists, and that implies that the digest is supported.
 
 	originalCandidateKnownToBeMissing := false
 	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options); matchFailureReason == "" {
@@ -450,10 +445,31 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	}
 
 	// Then try reusing blobs from other locations.
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
+	if err != nil {
+		// If options.Digests and options.CannotChangeDigestReason conflict, there is no valid digest algorithm.
+		// We could return the error here, but it would be in a context of "trying to reuse a blob",
+		// and users focus the reuse aspect.
+		// Instead, just return "no match", and let the error surface in a later upload attempt.
+		return false, private.ReusedBlob{}, nil
+	}
+	// We never do cross-digest matches because there is no clean way to reason about collisions.
+	// That also means that the wanted digestAlgorithm, matching info.Digest.Algorithm(), is constant for all reuse candidates.
+	if digestAlgorithm != info.Digest.Algorithm() {
+		logrus.Debugf("Preferred algorithm %s does not match input %q, not looking for matches", digestAlgorithm, info.Digest.Algorithm())
+		return false, private.ReusedBlob{}, nil
+	}
+
 	candidates := options.Cache.CandidateLocations2(d.ref.Transport(), bicTransportScope(d.ref), info.Digest, blobinfocache.CandidateLocations2Options{
 		CanSubstitute:           options.CanSubstitute,
 		PossibleManifestFormats: options.PossibleManifestFormats,
 		RequiredCompression:     options.RequiredCompression,
+		// options.Digests are not a parameter for CandidateLocations2: the anticipated design is that candidates
+		// for info.Digest will only use the same algorithm as info.Digest, so options.Digests should not affect
+		// the candidate prioritization.
 	})
 	for _, candidate := range candidates {
 		var candidateRepo reference.Named
@@ -493,6 +509,10 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		if originalCandidateKnownToBeMissing &&
 			candidateRepo.Name() == d.ref.ref.Name() && candidate.Digest == info.Digest {
 			logrus.Debug("... Already tried the primary destination")
+			continue
+		}
+		if candidate.Digest.Algorithm() != digestAlgorithm {
+			logrus.Debugf("... Digest algorithm %s does not match preferred %s", candidate.Digest.Algorithm(), digestAlgorithm)
 			continue
 		}
 
