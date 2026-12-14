@@ -149,6 +149,9 @@ type CopyOptions struct {
 	// IdentityToken is used to authenticate the user and get
 	// an access token for the registry.
 	IdentityToken string `json:"identitytoken,omitempty"`
+	// RegistryToken is a bearer token to authenticate to the registry with.
+	// If set, it is used instead of any other credentials.
+	RegistryToken string `json:"registrytoken,omitempty"`
 
 	// ----- internal -----------------------------------------------------
 
@@ -262,6 +265,10 @@ func NewCopier(options *CopyOptions, sc *types.SystemContext) (*Copier, error) {
 	}
 	if dockerAuthConfig != nil {
 		c.systemContext.DockerAuthConfig = dockerAuthConfig
+	}
+
+	if options.RegistryToken != "" {
+		c.systemContext.DockerBearerRegistryToken = options.RegistryToken
 	}
 
 	if options.BlobInfoCacheDirPath != "" {
