@@ -45,8 +45,9 @@ type dockerImageDestination struct {
 	stubs.IgnoresOriginalOCIConfig
 	stubs.NoPutBlobPartialInitialize
 
-	ref dockerReference
-	c   *dockerClient
+	ref        dockerReference
+	c          *dockerClient
+	sha256Only bool
 	// State
 	manifestDigest digest.Digest // or "" if not yet known.
 }
@@ -81,8 +82,9 @@ func newImageDestination(sys *types.SystemContext, ref dockerReference) (private
 		}),
 		NoPutBlobPartialInitialize: stubs.NoPutBlobPartial(ref),
 
-		ref: ref,
-		c:   c,
+		ref:        ref,
+		c:          c,
+		sha256Only: registryConfig.sha256Only(ref),
 	}
 	dest.Compat = impl.AddCompat(dest)
 	return dest, nil
@@ -137,11 +139,23 @@ func (c *sizeCounter) Write(p []byte) (n int, err error) {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{
+	// Ideally, initiateBlobUpload with an unsupported digest algorithm would reliably fail.
+	// In practice, existing registry implementations (at least distribution/distribution and Quay as of 2026-12)
+	// silently ignore the parameter, and let the upload start, only for it to fail at the end with a digest
+	// failure.
+	// So, we ~must provide users the sha256-only option in registries.d so that pushes of non-SHA-256 images
+	// can automatically trigger a digest conversion, without having to configure every push individually.
+	var mustUseCanonicalReason string
+	if d.sha256Only {
+		mustUseCanonicalReason = "registry is configured as sha256-only in registries.d"
+	}
+
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
 		Preexisting:                 inputInfo.Digest,
 		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
-		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
-	}); err != nil {
+		MustUseCanonicalReason:      mustUseCanonicalReason,
+	})
+	if err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -150,7 +164,11 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	// the source blob is uncompressed, and the destination blob is being compressed "on the fly".
 	if inputInfo.Digest == "" && d.c.sys != nil && d.c.sys.DockerRegistryPushPrecomputeDigests {
 		logrus.Debugf("Precomputing digest layer for %s", reference.Path(d.ref.ref))
-		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.c.sys, stream, &inputInfo, digest.Canonical)
+		// This makes a single bet on digestAlgorithm being acceptable to the registry; if it isn’t,
+		// we may fall back to digest.Canonical, but we will not pre-compute the digest prior to upload again,
+		// and we will upload without the tryReusingExactBlob check.
+		// Pre-computing the digest on the fallback path might be implemented in the future.
+		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.c.sys, stream, &inputInfo, digestAlgorithm)
 		if err != nil {
 			return private.UploadedBlob{}, err
 		}
@@ -158,15 +176,34 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 		stream = streamCopy
 	}
 
-	reusedBlob, uploadLocation, err := d.initiateBlobUpload(ctx, inputInfo, &options)
+	reusedBlob, uploadLocation, err := d.initiateBlobUpload(ctx, inputInfo, digestAlgorithm, &options)
 	if err != nil {
-		return private.UploadedBlob{}, err
+		if _, ok := errors.AsType[initiateBlobUploadDigestRejectedError](err); !ok {
+			return private.UploadedBlob{}, err
+		}
+		// If the preferred algorithm didn’t work, try falling back to digest.Canonical.
+		if digestAlgorithm == digest.Canonical {
+			return private.UploadedBlob{}, err
+		}
+		if _, err2 := options.Digests.Choose(digests.Situation{
+			Preexisting:                 inputInfo.Digest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+			MustUseCanonicalReason:      fmt.Sprintf("registry does not support uploading blobs with non-%s digests", digest.Canonical.String()),
+		}); err2 != nil {
+			return private.UploadedBlob{}, fmt.Errorf("%w (initiating upload: %w)", err2, err) //nolint:errorlint // "only one %w verb is permitted per format string", the errorf-multi option is set incorrectly.
+		}
+		digestAlgorithm = digest.Canonical
+
+		reusedBlob, uploadLocation, err = d.initiateBlobUpload(ctx, inputInfo, digestAlgorithm, &options)
+		if err != nil {
+			return private.UploadedBlob{}, err
+		}
 	}
 	if reusedBlob != nil {
 		return *reusedBlob, nil
 	}
 
-	digester, stream := putblobdigest.DigestIfCanonicalUnknown(stream, inputInfo)
+	digester, stream := putblobdigest.DigestIfAlgorithmUnknown(stream, inputInfo, digestAlgorithm)
 	sizeCounter := &sizeCounter{}
 	stream = io.TeeReader(stream, sizeCounter)
 
@@ -216,13 +253,27 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	return private.UploadedBlob{Digest: blobDigest, Size: sizeCounter.size}, nil
 }
 
-// initiateBlobUpload either determines that a blob for inputInfo already exists on the registry,
+// initiateBlobUploadDigestRejectedError is returned by initiateBlobUpload if the cause _might_ be that the digest algorithm is rejected by the registry.
+type initiateBlobUploadDigestRejectedError struct {
+	err error
+}
+
+func (e initiateBlobUploadDigestRejectedError) Error() string {
+	return e.err.Error()
+}
+
+func (e initiateBlobUploadDigestRejectedError) Unwrap() error {
+	return e.err
+}
+
+// initiateBlobUpload either determines that a blob for inputInfo already exists on the registry using digestAlgorithm,
 // or initiates an upload for it.
 // Returns:
 // - uploadedBlob, nil, nil on reuse
 // - nil, uploadLocation, nil after successfully initiating an upload
-func (d *dockerImageDestination) initiateBlobUpload(ctx context.Context, inputInfo types.BlobInfo, options *private.PutBlobOptions) (*private.UploadedBlob, *url.URL, error) {
-	if inputInfo.Digest != "" {
+// The returned error is an initiateBlobUploadDigestRejectedError if the cause _might_ be that the digest algorithm is rejected by the registry.
+func (d *dockerImageDestination) initiateBlobUpload(ctx context.Context, inputInfo types.BlobInfo, digestAlgorithm digest.Algorithm, options *private.PutBlobOptions) (*private.UploadedBlob, *url.URL, error) {
+	if inputInfo.Digest != "" && inputInfo.Digest.Algorithm() == digestAlgorithm {
 		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
 		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
 		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
@@ -234,16 +285,31 @@ func (d *dockerImageDestination) initiateBlobUpload(ctx context.Context, inputIn
 		}
 	}
 
-	uploadPath := fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref))
-	logrus.Debugf("Uploading %s", uploadPath)
-	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadPath, nil, nil, v2Auth, nil)
+	uploadQuery := url.Values{}
+	if digestAlgorithm != digest.Canonical {
+		uploadQuery.Set("digest-algorithm", digestAlgorithm.String())
+	}
+	uploadURL := url.URL{
+		Path:     fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref)),
+		RawQuery: uploadQuery.Encode(),
+	}
+	logrus.Debugf("Initiating upload %s", uploadURL.Redacted())
+	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadURL.String(), nil, nil, v2Auth, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusAccepted {
-		logrus.Debugf("Error initiating layer upload, response %#v", *res)
-		return nil, nil, fmt.Errorf("initiating layer upload to %s in %s: %w", uploadPath, d.c.registry, registryHTTPResponseToError(res))
+		// distribution-spec documents HTTP status 400, not a registry error value, for invalid digests.
+		// We interpret any 400 with a non-Canonical digest as possibly rejecting the digest algorithm; if the registry
+		// rejects the request for other reasons, we might retry and see it again.
+		// But because we are not sure, we gather the full registryHTTPResponseToError value, and let the caller report
+		// it if a fallback is not possible.
+		err := fmt.Errorf("initiating layer upload to %s in %s: %w", uploadURL.Redacted(), d.c.registry, registryHTTPResponseToError(res))
+		if res.StatusCode == http.StatusBadRequest && digestAlgorithm != digest.Canonical {
+			err = initiateBlobUploadDigestRejectedError{err: err}
+		}
+		return nil, nil, err
 	}
 	uploadLocation, err := res.Location()
 	if err != nil {
