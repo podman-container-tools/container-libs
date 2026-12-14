@@ -96,6 +96,7 @@ func (o Options) ensureInitialized() error {
 type Situation struct {
 	Preexisting                 digest.Digest // If not "", a pre-existing digest value (frequently one which is cheaper to use than others)
 	CannotChangeAlgorithmReason string        // The reason why we must use Preexisting, or "" if we can use other algorithms.
+	MustUseCanonicalReason      string        // The reason why we must use digest.Canonical, or "" if we can use other algorithms.
 }
 
 // Choose chooses a digest algorithm based on the options and the situation.
@@ -112,11 +113,25 @@ func (o Options) Choose(s Situation) (digest.Algorithm, error) {
 	switch {
 	case o.mustUse != "":
 		choice = o.mustUse
+		if s.CannotChangeAlgorithmReason != "" && choice != s.Preexisting.Algorithm() {
+			return "", fmt.Errorf("requested to always use digest algorithm %s but we cannot replace existing digest algorithm %s: %s",
+				choice, s.Preexisting.Algorithm(), s.CannotChangeAlgorithmReason)
+		}
+		if s.MustUseCanonicalReason != "" && choice != digest.Canonical {
+			return "", fmt.Errorf("requested to always use digest algorithm %s but we must use %s: %s",
+				choice, digest.Canonical, s.MustUseCanonicalReason)
+		}
 	case s.CannotChangeAlgorithmReason != "":
 		choice = s.Preexisting.Algorithm()
 		if !choice.Available() {
 			return "", fmt.Errorf("existing digest uses unimplemented algorithm %s", choice)
 		}
+		if s.MustUseCanonicalReason != "" && choice != digest.Canonical {
+			return "", fmt.Errorf("we cannot replace existing digest algorithm %q (%s) but we also must use %s (%s)",
+				choice, s.CannotChangeAlgorithmReason, digest.Canonical, s.MustUseCanonicalReason)
+		}
+	case s.MustUseCanonicalReason != "":
+		choice = digest.Canonical // We assume digest.Canonical is always available.
 	case o.prefer != "":
 		choice = o.prefer
 	case s.Preexisting != "" && s.Preexisting.Algorithm().Available():
@@ -127,9 +142,15 @@ func (o Options) Choose(s Situation) (digest.Algorithm, error) {
 		choice = digest.Canonical // We assume digest.Canonical is always available.
 	}
 
+	// We should have handled all cases above, and produced good error messages.
+	// Double-check the invariants here, but this should never trigger.
 	if s.CannotChangeAlgorithmReason != "" && choice != s.Preexisting.Algorithm() {
-		return "", fmt.Errorf("requested to always use digest algorithm %s but we cannot replace existing digest algorithm %s: %s",
-			choice, s.Preexisting.Algorithm(), s.CannotChangeAlgorithmReason)
+		return "", fmt.Errorf("internal error: CannotChangeAlgorithmReason not respected with %#v, %#v = %q",
+			o, s, choice)
+	}
+	if s.MustUseCanonicalReason != "" && choice != digest.Canonical {
+		return "", fmt.Errorf("internal error: MustUseCanonicalReason not respected with %#v, %#v = %q",
+			o, s, choice)
 	}
 
 	return choice, nil
