@@ -232,7 +232,11 @@ func (s *storageImageDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.Ima
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlob MUST 1) fail, and 2) delete any data stored so far.
 func (s *storageImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, blobinfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 

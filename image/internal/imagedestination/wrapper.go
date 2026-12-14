@@ -58,7 +58,7 @@ func (w *wrapped) PutBlobWithOptions(ctx context.Context, stream io.Reader, inpu
 	// Check that the returned digest is compatible with options.Digests. If it isn’t, there’s nothing we can do, but at least the callers of PutBlobWithOptions
 	// won’t need to double-check.
 	//
-	// We could also check for options.Digests.MustUseSet() != "" && != digests.Canonical,
+	// We could have checked for options.Digests.MustUseSet() != "" && != digests.Canonical before calling PutBlob,
 	// but that would also reject transports which can handle it fine (at least when given an acceptable digest in inputInfo.Digest).
 	if _, err := options.Digests.Choose(digests.Situation{
 		Preexisting:                 res.Digest,
