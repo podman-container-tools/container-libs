@@ -77,6 +77,10 @@ type storageImageDestination struct {
 	// `queueOrCommit()` for further details on how the single-caller
 	// guarantee is implemented.
 	indexToStorageID map[int]string
+	// indexToStorageIDIsChainID records whether the ID in indexToStorageID
+	// is a legacy chain ID (as opposed to a random ID).  It is maintained
+	// alongside indexToStorageID, with the same locking rules.
+	indexToStorageIDIsChainID map[int]bool
 
 	// A storage destination may be used concurrently, due to HasThreadSafePutBlob.
 	lock          sync.Mutex // Protects lockProtected
@@ -173,7 +177,8 @@ func newImageDestination(sys *types.SystemContext, imageRef storageReference) (*
 			SignatureSizes:  []int{},
 			SignaturesSizes: make(map[digest.Digest][]int),
 		},
-		indexToStorageID: make(map[int]string),
+		indexToStorageID:          make(map[int]string),
+		indexToStorageIDIsChainID: make(map[int]bool),
 		lockProtected: storageImageDestinationLockProtected{
 			indexToAddedLayerInfo: make(map[int]addedLayerInfo),
 
@@ -855,7 +860,7 @@ func (s *storageImageDestination) computeImageIdentity(m manifest.Manifest) (ima
 	// most of the data.
 	//
 	// So, if a layer is identified by TOC (and we do validate against the TOC), the fact that we used the TOC, and the value of the TOC,
-	// must enter into the image ID computation.
+	// must enter into the matching digest computation.
 	// But for images where no TOC was used, continue to use IDs computed the traditional way, to maximize image reuse on upgrades,
 	// and to introduce the changed behavior only when partial pulls are used.
 	//
@@ -868,12 +873,12 @@ func (s *storageImageDestination) computeImageIdentity(m manifest.Manifest) (ima
 	if ordinaryDigest == "" {
 		return imageIdentity{}, nil // The manifest type provides no content identity; the caller should use a random ID.
 	}
-	var tocIDInput strings.Builder
+	var matchingDigestInput strings.Builder
 	// ordinaryDigest is a digest of a config, which is a JSON value.
 	// To avoid the risk of collisions, start the input with @ so that the input is not a valid JSON.
-	tocIDInput.WriteString("@With TOC:")
-	tocIDInput.WriteString(ordinaryDigest.String())
-	tocIDInput.WriteByte('|') // "|" can not be present in a digest, so this is an unambiguous separator.
+	matchingDigestInput.WriteString("@With TOC:")
+	matchingDigestInput.WriteString(ordinaryDigest.String())
+	matchingDigestInput.WriteByte('|') // "|" can not be present in a digest, so this is an unambiguous separator.
 	hasLayerPulledByTOC := false
 	for i, li := range layerInfos {
 		trusted, ok := s.trustedLayerIdentityDataLocked(i, li.Digest)
@@ -885,8 +890,8 @@ func (s *storageImageDestination) computeImageIdentity(m manifest.Manifest) (ima
 			hasLayerPulledByTOC = true
 			layerValue = trusted.tocDigest.String()
 		}
-		tocIDInput.WriteString(layerValue)
-		tocIDInput.WriteByte('|') // "|" can not be present in a TOC digest, so this is an unambiguous separator.
+		matchingDigestInput.WriteString(layerValue)
+		matchingDigestInput.WriteByte('|') // "|" can not be present in a TOC digest, so this is an unambiguous separator.
 	}
 
 	if !hasLayerPulledByTOC {
@@ -897,20 +902,20 @@ func (s *storageImageDestination) computeImageIdentity(m manifest.Manifest) (ima
 		}
 		return res, nil
 	}
-	tocImageID := digest.FromString(tocIDInput.String())
-	logrus.Debugf("Ordinary matching digest %s; a layer was looked up by TOC, so using matching digest %s", ordinaryDigest, tocImageID.Encoded())
-	return imageIdentity{matchingDigest: tocImageID}, nil
+	tocMatchingDigest := digest.FromString(matchingDigestInput.String())
+	logrus.Debugf("Ordinary matching digest %s; a layer was looked up by TOC, so using matching digest %s", ordinaryDigest, tocMatchingDigest)
+	return imageIdentity{matchingDigest: tocMatchingDigest}, nil
 }
 
 // configContentsDigest returns the digest of the configuration contents of the image
 // being committed.
 func (s *storageImageDestination) configContentsDigest(diffIDs []digest.Digest) (digest.Digest, error) {
 	ctx := context.Background() // All the data is already in memory; there is nothing to cancel.
-	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), &s.manifestDigest))
+	sourced, err := image.FromUnparsedImage(ctx, nil, image.UnparsedInstance(newUncommittedImageSource(s), nil))
 	if err != nil {
 		return "", fmt.Errorf("parsing image to be committed: %w", err)
 	}
-	return sourced.ConfigContentsDigest(diffIDs)
+	return sourced.ConfigContentsDigest(diffIDs, s.manifestDigest.Algorithm())
 }
 
 // findExistingImage returns an image which has the given identity and top layer,
@@ -1044,6 +1049,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	}
 
 	var parentLayer string // "" if no parent
+	parentIsChainID := false
 	if index != 0 {
 		// s.indexToStorageID can only be written by this function, and our caller
 		// is responsible for ensuring it can be only be called by *one* goroutine at any
@@ -1053,10 +1059,12 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 			return false, fmt.Errorf("Internal error: commitLayer called with previous layer %d not committed yet", index-1)
 		}
 		parentLayer = prev
+		parentIsChainID = s.indexToStorageIDIsChainID[index-1]
 	}
 
 	if info.emptyLayer {
 		s.indexToStorageID[index] = parentLayer
+		s.indexToStorageIDIsChainID[index] = parentIsChainID
 		return false, nil
 	}
 
@@ -1127,6 +1135,17 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		}
 	}
 
+	useLegacyID := false
+	if trusted.layerIdentifiedByTOC {
+		useLegacyID = trusted.tocDigest.Algorithm() == digest.SHA256
+	} else {
+		useLegacyID = trusted.diffID.Algorithm() == digest.SHA256
+	}
+	legacyID := ""
+	if useLegacyID {
+		legacyID = legacyChainID(parentLayer, parentIsChainID, trusted)
+	}
+
 	store := s.imageRef.transport.store
 	var layers []storage.Layer
 	var err2 error
@@ -1138,22 +1157,25 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	if err2 == nil && len(layers) > 0 {
 		// There's already a layer that should have the right contents, just reuse it.
 		s.indexToStorageID[index] = layers[0].ID
+		s.indexToStorageIDIsChainID[index] = legacyID != "" && layers[0].ID == legacyID
 		return false, nil
 	}
 
-	legacyID := legacyChainID(parentLayer, trusted)
-	if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
-		// This is a record created by an older version. Reuse it.
-		s.indexToStorageID[index] = layer.ID
-		return false, nil
+	if legacyID != "" {
+		if layer, err2 := store.Layer(legacyID); layer != nil && err2 == nil && layer.Parent == parentLayer {
+			// This is a record created by an older version. Reuse it.
+			s.indexToStorageID[index] = layer.ID
+			s.indexToStorageIDIsChainID[index] = true
+			return false, nil
+		}
 	}
 
 	newLayerID := legacyID
-	if trusted.layerIdentifiedByTOC {
-		if trusted.tocDigest.Algorithm() != digest.SHA256 {
-			newLayerID = stringid.GenerateRandomID()
-		}
-	} else if trusted.diffID.Algorithm() != digest.SHA256 {
+	if newLayerID == "" {
+		// FIXME: Instead of generating a random ID here and hoping it doesn't
+		// collide, pass "" to c/storage and let it generate a known-unique ID
+		// while holding its lock (as create() does).  That requires extending
+		// the layer creation APIs, notably the additional-layer PutAs path.
 		newLayerID = stringid.GenerateRandomID()
 	}
 
@@ -1165,12 +1187,18 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 		return true, nil
 	}
 	s.indexToStorageID[index] = layer.ID
+	s.indexToStorageIDIsChainID[index] = legacyID != "" && layer.ID == legacyID
 	return false, nil
 }
 
-// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty parentID, trusted).
+// legacyChainID computes the historical layer (“chain”) ID for (a possibly-empty
+// parentID, trusted), or "" if no historical ID is applicable because the parent
+// is not itself a chain ID.
 // It is still used to preserve SHA-256 layer IDs and to find records created by older versions.
-func legacyChainID(parentID string, trusted trustedLayerIdentityData) string {
+func legacyChainID(parentID string, parentIsChainID bool, trusted trustedLayerIdentityData) string {
+	if parentID != "" && !parentIsChainID {
+		return ""
+	}
 	var component string
 	mustHash := false
 	if trusted.layerIdentifiedByTOC {
@@ -1426,7 +1454,18 @@ func newUncommittedImageSource(d *storageImageDestination) *uncommittedImageSour
 }
 
 func (u *uncommittedImageSource) Reference() types.ImageReference {
-	return u.d.Reference()
+	return uncommittedImageSourceReference{u.d.Reference()}
+}
+
+// uncommittedImageSourceReference hides the destination's Docker reference:
+// the uncommitted image source has no trusted external reference to validate
+// manifests against.
+type uncommittedImageSourceReference struct {
+	types.ImageReference
+}
+
+func (r uncommittedImageSourceReference) DockerReference() reference.Named {
+	return nil
 }
 
 func (u *uncommittedImageSource) Close() error {
@@ -1678,6 +1717,10 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	if err != nil {
 		return err
 	}
+	// intendedID is the ID requested for the new image; it is "" if the caller
+	// did not request one, in which case we may use the historical deterministic
+	// ID (if applicable) or let c/storage assign a random one.  The image's
+	// actual ID is img.ID, which may differ.
 	intendedID := identity.userID
 	if intendedID == "" {
 		// Keep the historical deterministic ID for identities which older
@@ -1782,9 +1825,6 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		// Right now (2024-11), ReportResolvedReference is only used in c/common/libimage, where the caller only extracts the image ID,
 		// so the name does not matter; to give us options, copy.Options.ReportResolvedReference is explicitly refusing to document
 		// whether the value contains a name.
-		// Use img.ID, not the requested or traditional ID: img.ID is the
-		// (possibly randomly assigned, or reused) ID of the image we just
-		// created or found.
 		resolved, err := newReference(s.imageRef.transport, nil, img.ID)
 		if err != nil {
 			return fmt.Errorf("creating a resolved reference for (%s, %s): %w", s.imageRef.StringWithinTransport(), img.ID, err)

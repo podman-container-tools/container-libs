@@ -579,6 +579,19 @@ func TestWriteRead(t *testing.T) {
 func TestDuplicateName(t *testing.T) {
 	ensureTestCanCreateImages(t)
 
+	newStore(t)
+	cache := memory.New()
+
+	ref, err := Transport.ParseReference("test")
+	require.NoError(t, err)
+
+	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Uncompressed)}, nil)
+	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Gzip)}, nil)
+}
+
+func TestImageMatching(t *testing.T) {
+	ensureTestCanCreateImages(t)
+
 	st := newStore(t)
 	cache := memory.New()
 
@@ -587,26 +600,31 @@ func TestDuplicateName(t *testing.T) {
 
 	// Committing content which is already present must reuse the existing image,
 	// even though its ID is not derived from the content any more.
-	layer := makeLayer(t, archive.Gzip)
-	config := configForLayers(t, []testBlob{layer})
-	createImage(t, ref, cache, []testBlob{layer}, &config)
+	layers := []testBlob{makeLayer(t, archive.Gzip)}
+	config := configForLayers(t, layers)
+	createImage(t, ref, cache, layers, &config)
 	images, err := st.Images()
 	require.NoError(t, err)
 	require.Len(t, images, 1)
 	firstID := images[0].ID
 	assert.Equal(t, config.uncompressedDigest, images[0].MatchingDigest)
-	assert.NotEqual(t, config.uncompressedDigest.Encoded(), firstID, "image ID should not be derived from the image contents")
+	// SHA-256 images keep their historical deterministic ID (the config digest).
+	assert.Equal(t, config.uncompressedDigest.Encoded(), firstID)
 
 	// SHA-256 layers keep the historical chain ID and are found by (parent, DiffID).
 	topLayer, err := st.Layer(images[0].TopLayer)
 	require.NoError(t, err)
-	assert.Equal(t, layer.uncompressedDigest.Encoded(), topLayer.ID)
-	foundLayers, err := st.LayersByParentAndUncompressedDigest("", layer.uncompressedDigest)
+	assert.Equal(t, layers[0].uncompressedDigest.Encoded(), topLayer.ID)
+	foundLayers, err := st.LayersByParentAndUncompressedDigest("", layers[0].uncompressedDigest)
 	require.NoError(t, err)
 	require.Len(t, foundLayers, 1)
 	assert.Equal(t, topLayer.ID, foundLayers[0].ID)
 
-	createImage(t, ref, cache, []testBlob{layer}, &config)
+	// Re-committing, including under a different name, reuses the same image.
+	createImage(t, ref, cache, layers, &config)
+	otherRef, err := Transport.ParseReference("other")
+	require.NoError(t, err)
+	createImage(t, otherRef, cache, layers, &config)
 	images, err = st.Images()
 	require.NoError(t, err)
 	require.Len(t, images, 1)
@@ -622,16 +640,16 @@ func TestDuplicateName(t *testing.T) {
 	// Images created by older versions have no MatchingDigest and use the config
 	// digest as their ID; a pull of the same content must find and reuse them.
 	st = newStore(t)
-	legacyLayer := makeLayer(t, archive.Gzip)
-	legacyConfig := configForLayers(t, []testBlob{legacyLayer})
+	legacyLayers := []testBlob{makeLayer(t, archive.Gzip)}
+	legacyConfig := configForLayers(t, legacyLayers)
 	legacyID := legacyConfig.uncompressedDigest.Encoded()
 	legacyRef, err := Transport.ParseReference("@" + legacyID)
 	require.NoError(t, err)
-	createImage(t, legacyRef, cache, []testBlob{legacyLayer}, &legacyConfig)
+	createImage(t, legacyRef, cache, legacyLayers, &legacyConfig)
 
 	namedRef, err := Transport.ParseReference("legacy")
 	require.NoError(t, err)
-	createImage(t, namedRef, cache, []testBlob{legacyLayer}, &legacyConfig)
+	createImage(t, namedRef, cache, legacyLayers, &legacyConfig)
 	images, err = st.Images()
 	require.NoError(t, err)
 	require.Len(t, images, 1)
@@ -685,6 +703,26 @@ func TestLayerIdentityLookup(t *testing.T) {
 func TestDuplicateID(t *testing.T) {
 	ensureTestCanCreateImages(t)
 
+	newStore(t)
+	cache := memory.New()
+
+	ref, err := Transport.ParseReference("@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	require.NoError(t, err)
+
+	createImage(t, ref, cache, []testBlob{makeLayer(t, archive.Gzip)}, nil)
+
+	dest, unparsedToplevel := createUncommittedImageDest(t, ref, cache,
+		[]testBlob{makeLayer(t, archive.Gzip)}, nil)
+	err = dest.Commit(context.Background(), unparsedToplevel)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, storage.ErrDuplicateID)
+	err = dest.Close()
+	require.NoError(t, err)
+}
+
+func TestExplicitID(t *testing.T) {
+	ensureTestCanCreateImages(t)
+
 	st := newStore(t)
 	cache := memory.New()
 
@@ -710,14 +748,6 @@ func TestDuplicateID(t *testing.T) {
 	images, err = st.Images()
 	require.NoError(t, err)
 	assert.Len(t, images, 2)
-
-	dest, unparsedToplevel := createUncommittedImageDest(t, ref, cache,
-		[]testBlob{makeLayer(t, archive.Gzip)}, nil)
-	err = dest.Commit(context.Background(), unparsedToplevel)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, storage.ErrDuplicateID)
-	err = dest.Close()
-	require.NoError(t, err)
 }
 
 func TestDuplicateNameID(t *testing.T) {

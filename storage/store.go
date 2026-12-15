@@ -1837,7 +1837,7 @@ func (s *store) CreateImage(id string, names []string, layer, metadata string, i
 				if id != "" {
 					i, lookupErr = store.Get(id)
 				} else {
-					i, lookupErr = store.ByMatchingDigest(iOptions.MatchingDigest)
+					i, lookupErr = store.imageByMatchingDigest(iOptions.MatchingDigest)
 					if lookupErr != nil {
 						// Images created by older versions have no MatchingDigest
 						// and store the matching digest value as their ID.
@@ -3827,17 +3827,8 @@ func (s *store) Image(id string) (*Image, error) {
 
 func (s *store) ImageByMatchingDigest(d digest.Digest) (*Image, error) {
 	if res, done, err := readAllImageStores(s, func(store roImageStore) (*Image, bool, error) {
-		image, err := store.ByMatchingDigest(d)
+		image, err := store.imageByMatchingDigest(d)
 		if err == nil {
-			if store != s.imageStore {
-				// As in Image(), ignore an entry in a read-only store if we
-				// have an entry with the same ID in the read-write store:
-				// the read-only record was superseded when the image was
-				// "pulled up" into writable storage.
-				if _, localErr := s.imageStore.Get(image.ID); localErr == nil {
-					return nil, false, nil
-				}
-			}
 			return image, true, nil
 		}
 		return nil, false, nil
