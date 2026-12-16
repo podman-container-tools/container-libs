@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/types"
@@ -22,7 +23,7 @@ func TestComputeBlobInfo(t *testing.T) {
 	defer stream.Close()
 
 	// fill in Digest and Size for inputInfo
-	streamCopy, cleanup, err := ComputeBlobInfo(nil, stream, &inputInfo)
+	streamCopy, cleanup, err := ComputeBlobInfo(nil, stream, &inputInfo, digest.SHA256)
 	require.NoError(t, err)
 	defer cleanup()
 
