@@ -123,3 +123,18 @@ func TestCheckDetectWriteable(t *testing.T) {
 	assert.NoError(t, err, "unexpected error from readAllImageStores")
 	assert.True(t, sawRWimages, "unexpected error detecting which image store is writeable")
 }
+
+func TestImplicitDirectorySize(t *testing.T) {
+	c := newCheckDirectoryDefaults()
+	header := &tar.Header{Name: "etc/nested/payload", Typeflag: tar.TypeReg, Size: 7}
+	c.headers([]*tar.Header{header})
+	etc := c.directory["etc"]
+	require.NotNil(t, etc)
+	nested := etc.directory["nested"]
+	require.NotNil(t, nested)
+	assert.Zero(t, etc.size)
+	assert.Zero(t, nested.size)
+	payload, ok := nested.file["payload"]
+	require.True(t, ok)
+	assert.Equal(t, int64(7), payload.size)
+}

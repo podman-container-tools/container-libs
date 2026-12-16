@@ -1,15 +1,17 @@
 package mpb
 
 import (
+	"cmp"
 	"container/heap"
+	"errors"
 	"iter"
-	"slices"
 	"sync"
 
 	"github.com/vbauerster/mpb/v8/decor"
 )
 
-type heapManager chan heapRequest
+type barHeapServer <-chan heapRequest
+type barHeapClient chan<- heapRequest
 
 type heapCmd int
 
@@ -32,8 +34,9 @@ type pushData struct {
 }
 
 type renderData struct {
-	width int
-	seqCh chan<- iter.Seq[*Bar]
+	width   int
+	seqCh   chan<- iter.Seq[*Bar]
+	offload <-chan heapRequest
 }
 
 type fixData struct {
@@ -42,23 +45,29 @@ type fixData struct {
 	lazy     bool
 }
 
-func (m heapManager) run(pwg *sync.WaitGroup, shutdown <-chan any, handOverBarHeap chan<- []*Bar) {
+func newBarHeapManager(pwg *sync.WaitGroup, ps *pState) barHeapClient {
+	ch := make(chan heapRequest, cmp.Or(ps.hmQueueLen, defaultHmQueueLength))
+	pwg.Go(func() {
+		barHeapServer(ch).serve(ps.shutdownNotifier, ps.depleteHeap)
+	})
+	return barHeapClient(ch)
+}
+
+func (m barHeapServer) serve(shutdown <-chan any, depleteHeap chan<- *Bar) {
 	var bHeap barHeap
 	var sync bool
 	var prevLen int
 	var pMatrix map[int][]*decor.Sync
 	var aMatrix map[int][]*decor.Sync
 
-	defer func() {
-		if handOverBarHeap != nil {
-			ordered := make([]*Bar, 0, bHeap.Len())
+	if depleteHeap != nil {
+		defer func() {
 			for bHeap.Len() != 0 {
-				ordered = append(ordered, heap.Pop(&bHeap).(*Bar))
+				depleteHeap <- heap.Pop(&bHeap).(*Bar)
 			}
-			handOverBarHeap <- ordered
-		}
-		pwg.Done()
-	}()
+			close(depleteHeap)
+		}()
+	}
 
 	for req := range m {
 		switch req.cmd {
@@ -84,15 +93,26 @@ func (m heapManager) run(pwg *sync.WaitGroup, shutdown <-chan any, handOverBarHe
 			heap.Push(&bHeap, data.bar)
 			sync = sync || data.sync
 		case h_render:
+			var pushQ []heapRequest
 			data := req.data.(renderData)
 			for _, b := range bHeap {
 				go b.render(data.width)
 			}
-			ordered := make([]*Bar, 0, bHeap.Len())
-			for bHeap.Len() != 0 {
-				ordered = append(ordered, heap.Pop(&bHeap).(*Bar))
+			data.seqCh <- func(yield func(*Bar) bool) {
+				for bHeap.Len() != 0 {
+					if !yield(heap.Pop(&bHeap).(*Bar)) {
+						return
+					}
+				}
 			}
-			data.seqCh <- slices.Values(ordered)
+			for req := range data.offload {
+				pushQ = append(pushQ, req)
+			}
+			for _, req := range pushQ {
+				data := req.data.(pushData)
+				heap.Push(&bHeap, data.bar)
+				sync = sync || data.sync
+			}
 		case h_iter:
 			seqCh := req.data.(chan<- iter.Seq[*Bar])
 			done := make(chan struct{})
@@ -100,7 +120,7 @@ func (m heapManager) run(pwg *sync.WaitGroup, shutdown <-chan any, handOverBarHe
 				defer close(done)
 				for _, b := range bHeap {
 					if !yield(b) {
-						break
+						return
 					}
 				}
 			}
@@ -118,29 +138,46 @@ func (m heapManager) run(pwg *sync.WaitGroup, shutdown <-chan any, handOverBarHe
 	}
 }
 
-func (m heapManager) sync() {
+func (m barHeapClient) sync() {
 	m <- heapRequest{cmd: h_sync}
 }
 
-func (m heapManager) push(b *Bar, sync bool) {
-	data := pushData{b, sync}
-	m <- heapRequest{cmd: h_push, data: data}
+func (m barHeapClient) push(bar *Bar, sync bool, offload chan<- heapRequest) {
+	req := heapRequest{cmd: h_push, data: pushData{
+		bar:  bar,
+		sync: sync,
+	}}
+	select {
+	case m <- req:
+	default:
+		if offload != nil {
+			offload <- req
+		} else {
+			bar.container.bwg.Go(func() {
+				m <- req
+			})
+		}
+	}
 }
 
-func (m heapManager) render(width int) iter.Seq[*Bar] {
+func (m barHeapClient) render(width int, offload <-chan heapRequest) iter.Seq[*Bar] {
+	if offload == nil {
+		panic(errors.New("expected non nil offload chan heapRequest"))
+	}
 	seqCh := make(chan iter.Seq[*Bar], 1)
 	m <- heapRequest{cmd: h_render, data: renderData{
-		width: width,
-		seqCh: seqCh,
+		width:   width,
+		seqCh:   seqCh,
+		offload: offload,
 	}}
 	return <-seqCh
 }
 
-func (m heapManager) iter(seqCh chan<- iter.Seq[*Bar]) {
+func (m barHeapClient) iter(seqCh chan<- iter.Seq[*Bar]) {
 	m <- heapRequest{cmd: h_iter, data: seqCh}
 }
 
-func (m heapManager) fix(b *Bar, priority int, lazy bool) {
+func (m barHeapClient) fix(b *Bar, priority int, lazy bool) {
 	data := fixData{b, priority, lazy}
 	m <- heapRequest{cmd: h_fix, data: data}
 }
@@ -153,6 +190,7 @@ func syncWidth(matrix map[int][]*decor.Sync, done <-chan any) {
 
 func maxWidthDistributor(column []*decor.Sync, done <-chan any) {
 	var maxWidth int
+loop:
 	for _, s := range column {
 		select {
 		case w := <-s.Tx:
@@ -160,7 +198,7 @@ func maxWidthDistributor(column []*decor.Sync, done <-chan any) {
 				maxWidth = w
 			}
 		case <-done:
-			return
+			break loop
 		}
 	}
 	for _, s := range column {

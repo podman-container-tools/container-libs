@@ -35,7 +35,7 @@ func TestPutBlobDigestFailure(t *testing.T) {
 	ref, _ := refToTempOCI(t, false)
 	dirRef, ok := ref.(ociReference)
 	require.True(t, ok)
-	blobPath, err := dirRef.blobPath(blobDigest, "")
+	blobPath, err := destBlobPath(dirRef, blobDigest, "")
 	assert.NoError(t, err)
 	cache := memory.New()
 
@@ -77,7 +77,7 @@ func TestPutManifestAppendsToExistingManifest(t *testing.T) {
 	require.True(t, ok)
 
 	// initially we have one manifest
-	index, err := ociRef.getIndex()
+	index, err := destGetIndex(ociRef)
 	assert.NoError(t, err)
 	assert.Equal(t, 1, len(index.Manifests), "Unexpected number of manifests")
 
@@ -85,9 +85,11 @@ func TestPutManifestAppendsToExistingManifest(t *testing.T) {
 	ociRef2, err := NewReference(tmpDir, "new-image")
 	assert.NoError(t, err)
 
-	putTestManifest(t, ociRef2.(ociReference), tmpDir)
+	ociRef2Typed, ok := ociRef2.(ociReference)
+	require.True(t, ok)
+	putTestManifest(t, ociRef2Typed, tmpDir)
 
-	index, err = ociRef.getIndex()
+	index, err = destGetIndex(ociRef)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, len(index.Manifests), "Unexpected number of manifests")
 }
@@ -103,7 +105,7 @@ func TestPutManifestTwice(t *testing.T) {
 	putTestManifest(t, ociRef, tmpDir)
 	putTestManifest(t, ociRef, tmpDir)
 
-	index, err := ociRef.getIndex()
+	index, err := destGetIndex(ociRef)
 	assert.NoError(t, err)
 	assert.Len(t, index.Manifests, 2, "Unexpected number of manifests")
 }
@@ -124,7 +126,7 @@ func TestPutTwoDifferentTags(t *testing.T) {
 	require.True(t, ok)
 	putTestManifest(t, ociRef, tmpDir)
 
-	index, err := ociRef.getIndex()
+	index, err := destGetIndex(ociRef)
 	assert.NoError(t, err)
 	assert.Len(t, index.Manifests, 3, "Unexpected number of manifests")
 	assert.Equal(t, "imageValue", index.Manifests[1].Annotations[imgspecv1.AnnotationRefName])
@@ -201,7 +203,7 @@ func TestPutblobFromLocalFile(t *testing.T) {
 		require.Equal(t, test.size, size)
 		require.Equal(t, test.digest, digest.String())
 
-		blobPath, err := ociDest.ref.blobPath(digest, ociDest.sharedBlobDir)
+		blobPath, err := destBlobPath(ociDest.ref, digest, ociDest.sharedBlobDir)
 		require.NoError(t, err)
 		require.FileExists(t, blobPath)
 
@@ -215,4 +217,50 @@ func TestPutblobFromLocalFile(t *testing.T) {
 
 	err = ociDest.CommitWithOptions(context.Background(), private.CommitOptions{})
 	require.NoError(t, err)
+}
+
+func TestDestOciLayoutPath(t *testing.T) {
+	ref, tmpDir := refToTempOCI(t, false)
+	ociRef, ok := ref.(ociReference)
+	require.True(t, ok)
+	assert.Equal(t, tmpDir+"/oci-layout", destOciLayoutPath(ociRef))
+}
+
+func TestDestIndexPath(t *testing.T) {
+	ref, tmpDir := refToTempOCI(t, false)
+	ociRef, ok := ref.(ociReference)
+	require.True(t, ok)
+	assert.Equal(t, tmpDir+"/index.json", destIndexPath(ociRef))
+}
+
+func TestDestBlobPath(t *testing.T) {
+	const hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	ref, tmpDir := refToTempOCI(t, false)
+	ociRef, ok := ref.(ociReference)
+	require.True(t, ok)
+	bp, err := destBlobPath(ociRef, "sha256:"+hex, "")
+	assert.NoError(t, err)
+	assert.Equal(t, tmpDir+"/blobs/sha256/"+hex, bp)
+}
+
+func TestDestSharedBlobPathShared(t *testing.T) {
+	const hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	ref, _ := refToTempOCI(t, false)
+	ociRef, ok := ref.(ociReference)
+	require.True(t, ok)
+	bp, err := destBlobPath(ociRef, "sha256:"+hex, "/external/path")
+	assert.NoError(t, err)
+	assert.Equal(t, "/external/path/sha256/"+hex, bp)
+}
+
+func TestDestBlobPathInvalid(t *testing.T) {
+	const hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	ref, _ := refToTempOCI(t, false)
+	ociRef, ok := ref.(ociReference)
+	require.True(t, ok)
+	_, err := destBlobPath(ociRef, hex, "")
+	assert.ErrorContains(t, err, "unexpected digest reference "+hex)
 }

@@ -41,14 +41,13 @@ func TestGoodFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	always := true
 	assert.Equal(t, &current.Hook{
 		Version: current.Version,
 		Hook: rspec.Hook{
 			Path: path,
 		},
 		When: current.When{
-			Always: &always,
+			Always: new(true),
 		},
 		Stages: []string{"prestart"},
 	}, hook)
@@ -67,7 +66,7 @@ func TestBadFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("unexpected success")
 	}
-	assert.Regexp(t, "^parsing hook \"[^\"]*hook.json\": 1.0.0: json: cannot unmarshal string into Go struct field Hook.hook of type specs.Hook$", err.Error())
+	assert.Regexp(t, "^parsing hook \"[^\"]*hook.json\": 1.0.0: json: cannot unmarshal string into Go struct field (Hook)?\\.hook of type specs.Hook$", err.Error())
 }
 
 func TestGoodBytes(t *testing.T) {
@@ -75,14 +74,13 @@ func TestGoodBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	always := true
 	assert.Equal(t, &current.Hook{
 		Version: current.Version,
 		Hook: rspec.Hook{
 			Path: "/a/b/c",
 		},
 		When: current.When{
-			Always: &always,
+			Always: new(true),
 		},
 		Stages: []string{"prestart"},
 	}, hook)
@@ -109,7 +107,7 @@ func TestInvalidCurrentJSON(t *testing.T) {
 	if err == nil {
 		t.Fatal("unexpected success")
 	}
-	assert.Regexp(t, "^1.0.0: json: cannot unmarshal string into Go struct field Hook.hook of type specs.Hook$", err.Error())
+	assert.Regexp(t, "^1.0.0: json: cannot unmarshal string into Go struct field (Hook)?\\.hook of type specs.Hook$", err.Error())
 }
 
 func TestGoodDir(t *testing.T) {
@@ -132,7 +130,6 @@ func TestGoodDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	always := true
 	assert.Equal(t, map[string]*current.Hook{
 		"a.json": {
 			Version: current.Version,
@@ -140,7 +137,7 @@ func TestGoodDir(t *testing.T) {
 				Path: path,
 			},
 			When: current.When{
-				Always: &always,
+				Always: new(true),
 			},
 			Stages: []string{"prestart"},
 		},

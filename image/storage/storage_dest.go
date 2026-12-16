@@ -20,6 +20,7 @@ import (
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/image"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
@@ -43,6 +44,7 @@ import (
 var (
 	// ErrBlobDigestMismatch could potentially be returned when PutBlob() is given a blob
 	// with a digest-based name that doesn't match its contents.
+	//
 	// Deprecated: PutBlob() doesn't do this any more (it just accepts the caller’s value),
 	// and there is no known user of this error.
 	ErrBlobDigestMismatch = errors.New("blob digest mismatch")
@@ -230,6 +232,10 @@ func (s *storageImageDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.Ima
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlob MUST 1) fail, and 2) delete any data stored so far.
 func (s *storageImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, blobinfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
+	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+		return private.UploadedBlob{}, err
+	}
+
 	info, err := s.putBlobToPendingFile(stream, blobinfo, &options)
 	if err != nil {
 		return info, err
@@ -327,6 +333,10 @@ func (s *storageImageDestination) putBlobToPendingFile(stream io.Reader, blobinf
 	}, nil
 }
 
+// zstdFetcher adapts BlobChunkAccessor to chunked.GetBlobAt, which has no context
+// parameter, so the pull context must be stored on the adapter.
+//
+//nolint:containedctx
 type zstdFetcher struct {
 	chunkAccessor private.BlobChunkAccessor
 	ctx           context.Context
@@ -344,8 +354,11 @@ func (f *zstdFetcher) GetBlobAt(chunks []chunked.ImageSourceChunk) (chan io.Read
 		newChunks = append(newChunks, i)
 	}
 	rc, errs, err := f.chunkAccessor.GetBlobAt(f.ctx, f.blobInfo, newChunks)
-	if _, ok := err.(private.BadPartialRequestError); ok {
+	if _, ok := errors.AsType[private.BadPartialRequestError](err); ok {
 		err = chunked.ErrBadRequest{}
+	}
+	if _, ok := errors.AsType[private.FullBlobResponseError](err); ok {
+		err = chunked.ErrFullBlobResponse{}
 	}
 	return rc, errs, err
 }
@@ -389,18 +402,17 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 	var untrustedDiffID digest.Digest // "" if unknown
 	udid, err := s.untrustedLayerDiffID(options.LayerIndex)
 	if err != nil {
-		var diffIDUnknownErr untrustedLayerDiffIDUnknownError
-		switch {
-		case errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable):
+		if errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable) {
 			// PutBlobPartial is a private API, so all callers are within c/image, and should have called
 			// NoteOriginalOCIConfig first.
 			return private.UploadedBlob{}, fmt.Errorf("internal error: in PutBlobPartial, untrustedLayerDiffID returned errUntrustedLayerDiffIDNotYetAvailable")
-		case errors.As(err, &diffIDUnknownErr):
+		}
+		if _, ok := errors.AsType[untrustedLayerDiffIDUnknownError](err); ok {
 			if inputTOCDigest != nil {
 				return private.UploadedBlob{}, private.NewErrFallbackToOrdinaryLayerDownload(err)
 			}
 			untrustedDiffID = "" // A schema1 image or a non-TOC layer with no ambiguity, let it through
-		default:
+		} else {
 			return private.UploadedBlob{}, err
 		}
 	} else {
@@ -414,8 +426,7 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 	}
 
 	defer func() {
-		var perr chunked.ErrFallbackToOrdinaryLayerDownload
-		if errors.As(retErr, &perr) {
+		if _, ok := errors.AsType[chunked.ErrFallbackToOrdinaryLayerDownload](retErr); ok {
 			retErr = private.NewErrFallbackToOrdinaryLayerDownload(retErr)
 		}
 	}()
@@ -495,13 +506,14 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 	}
 
 	succeeded = true
+	err = s.queueOrCommit(options.LayerIndex, addedLayerInfo{
+		digest:     blobDigest,
+		emptyLayer: options.EmptyLayer,
+	})
 	return private.UploadedBlob{
-			Digest: blobDigest,
-			Size:   srcInfo.Size,
-		}, s.queueOrCommit(options.LayerIndex, addedLayerInfo{
-			digest:     blobDigest,
-			emptyLayer: options.EmptyLayer,
-		})
+		Digest: blobDigest,
+		Size:   srcInfo.Size,
+	}, err
 }
 
 // TryReusingBlobWithOptions checks whether the transport already contains, or can efficiently reuse, a blob, and if so, applies it to the current destination
@@ -541,16 +553,15 @@ func (s *storageImageDestination) tryReusingBlobAsPending(blobDigest digest.Dige
 		// Only consider using TOCDigest if we can avoid ambiguous image “views”, see the detailed comment in PutBlobPartial.
 		_, err := s.untrustedLayerDiffID(*options.LayerIndex)
 		if err != nil {
-			var diffIDUnknownErr untrustedLayerDiffIDUnknownError
-			switch {
-			case errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable):
+			if errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable) {
 				// options.TOCDigest is a private API, so all callers are within c/image, and should have called
 				// NoteOriginalOCIConfig first.
 				return false, private.ReusedBlob{}, fmt.Errorf("internal error: in TryReusingBlobWithOptions, untrustedLayerDiffID returned errUntrustedLayerDiffIDNotYetAvailable")
-			case errors.As(err, &diffIDUnknownErr):
+			}
+			if _, ok := errors.AsType[untrustedLayerDiffIDUnknownError](err); ok {
 				logrus.Debugf("Not using TOC %q to look for layer reuse: %v", options.TOCDigest, err)
 				// But don’t abort entirely, keep useTOCDigest = false, try a blobDigest match.
-			default:
+			} else {
 				return false, private.ReusedBlob{}, err
 			}
 		} else {
@@ -1014,12 +1025,11 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 	if trusted.diffID != "" {
 		untrustedDiffID, err := s.untrustedLayerDiffID(index)
 		if err != nil {
-			var diffIDUnknownErr untrustedLayerDiffIDUnknownError
-			switch {
-			case errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable):
-				logrus.Debugf("Skipping commit for layer %q, manifest not yet available for DiffID check", index)
+			if errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable) {
+				logrus.Debugf("Skipping commit for layer %d, manifest not yet available for DiffID check", index)
 				return true, nil
-			case errors.As(err, &diffIDUnknownErr):
+			}
+			if _, ok := errors.AsType[untrustedLayerDiffIDUnknownError](err); ok {
 				// If untrustedLayerDiffIDUnknownError, the input image is schema1, has no TOC annotations,
 				// so we could not have reused a TOC-identified layer nor have done a TOC-identified partial pull,
 				// i.e. there is no other “view” to worry about.  Sanity-check that we really see the only expected view.
@@ -1032,7 +1042,7 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 						index, trusted.logString())
 				}
 				// else a schema1 image or a non-TOC layer with no ambiguity, let it through
-			default:
+			} else {
 				return false, err
 			}
 		} else if trusted.diffID != untrustedDiffID {
@@ -1098,12 +1108,11 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		if diffOutput.UncompressedDigest == "" {
 			d, err := s.untrustedLayerDiffID(index)
 			if err != nil {
-				var diffIDUnknownErr untrustedLayerDiffIDUnknownError
-				switch {
-				case errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable):
+				if errors.Is(err, errUntrustedLayerDiffIDNotYetAvailable) {
 					logrus.Debugf("Skipping commit for layer %q, manifest not yet available", newLayerID)
 					return nil, nil
-				case errors.As(err, &diffIDUnknownErr):
+				}
+				if _, ok := errors.AsType[untrustedLayerDiffIDUnknownError](err); ok {
 					// If untrustedLayerDiffIDUnknownError, the input image is schema1, has no TOC annotations,
 					// so we should have !trusted.layerIdentifiedByTOC, i.e. we should have set
 					// diffOutput.UncompressedDigest above in this function, at the very latest.
@@ -1112,7 +1121,7 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 					// commitLayer should have already refused this image when dealing with the “view” ambiguity.
 					return nil, fmt.Errorf("internal error: layer %d for blob %s was partially-pulled with unknown UncompressedDigest, but we don't have a DiffID in config",
 						index, trusted.logString())
-				default:
+				} else {
 					return nil, err
 				}
 			}
@@ -1196,9 +1205,8 @@ func (s *storageImageDestination) createNewLayer(index int, trusted trustedLayer
 		}
 
 		// Read the layer's contents.
-		noCompression := archive.Uncompressed
 		diffOptions := &storage.DiffOptions{
-			Compression: &noCompression,
+			Compression: new(archive.Uncompressed),
 		}
 		diff, err2 := s.imageRef.transport.store.Diff("", layer.ID, diffOptions)
 		if err2 != nil {

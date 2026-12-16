@@ -5,9 +5,12 @@ package dump
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.podman.io/storage/pkg/chunked/internal/minimal"
 )
 
@@ -233,7 +236,7 @@ func TestDumpNode(t *testing.T) {
 		}
 		var foundErr error
 		for _, entry := range testCase.entries {
-			err := dumpNode(&buf, added, map[string]int{}, testCase.verityDigests, entry)
+			err := dumpNode(&buf, added, map[string]*minimal.FileMetadata{}, map[string]int{}, testCase.verityDigests, entry)
 			if err != nil {
 				foundErr = err
 			}
@@ -250,5 +253,53 @@ func TestDumpNode(t *testing.T) {
 				t.Errorf("for %s, got %q, want %q", testCase.name, actual, testCase.expected)
 			}
 		}
+	}
+}
+
+func TestGenerateDump(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		entries  []minimal.FileMetadata
+		expected string
+	}{
+		{
+			name: "directory before children",
+			entries: []minimal.FileMetadata{
+				{Name: "parent/", Type: minimal.TypeDir, Mode: 0o700, UID: 1, GID: 2},
+				{Name: "parent/file", Type: minimal.TypeReg, Mode: 0o644, Size: 2357},
+			},
+			expected: "/ 0 40755 1 0 0 0 0.0 - - -\n" +
+				"/parent 0 40700 1 1 2 0 0.0 - - -\n" +
+				"/parent/file 2357 100644 1 0 0 0 0.0 - - -\n",
+		},
+		{
+			// A directory listed after its children must be dumped once, with its real metadata.
+			name: "directory after children",
+			entries: []minimal.FileMetadata{
+				{Name: "parent/file", Type: minimal.TypeReg, Mode: 0o644, Size: 2357},
+				{Name: "parent/", Type: minimal.TypeDir, Mode: 0o700, UID: 1, GID: 2},
+			},
+			expected: "/ 0 40755 1 0 0 0 0.0 - - -\n" +
+				"/parent 0 40700 1 1 2 0 0.0 - - -\n" +
+				"/parent/file 2357 100644 1 0 0 0 0.0 - - -\n",
+		},
+		{
+			name: "missing directory entry",
+			entries: []minimal.FileMetadata{
+				{Name: "parent/file", Type: minimal.TypeReg, Mode: 0o644, Size: 2357},
+			},
+			expected: "/ 0 40755 1 0 0 0 0.0 - - -\n" +
+				"/parent 0 40755 1 0 0 0 0.0 - - -\n" +
+				"/parent/file 2357 100644 1 0 0 0 0.0 - - -\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			toc := &minimal.TOC{Version: 1, Entries: tc.entries}
+			r, err := GenerateDump(toc, map[string]string{})
+			require.NoError(t, err)
+			out, err := io.ReadAll(r)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, string(out))
+		})
 	}
 }

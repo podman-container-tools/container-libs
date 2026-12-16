@@ -15,6 +15,7 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	imgspec "github.com/opencontainers/image-spec/specs-go"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
 	"go.podman.io/image/v5/internal/manifest"
@@ -44,7 +45,7 @@ func newImageDestination(sys *types.SystemContext, ref ociReference) (private.Im
 	var index *imgspecv1.Index
 	if indexExists(ref) {
 		var err error
-		index, err = ref.getIndex()
+		index, err = destGetIndex(ref)
 		if err != nil {
 			return nil, err
 		}
@@ -115,6 +116,10 @@ func (d *ociImageDestination) Close() error {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *ociImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (_ private.UploadedBlob, retErr error) {
+	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+		return private.UploadedBlob{}, err
+	}
+
 	blobFile, err := os.CreateTemp(d.ref.dir, "oci-put-blob")
 	if err != nil {
 		return private.UploadedBlob{}, err
@@ -169,7 +174,7 @@ func (d *ociImageDestination) blobFileSyncAndRename(blobFile *os.File, blobDiges
 		}
 	}
 
-	blobPath, err := d.ref.blobPath(blobDigest, d.sharedBlobDir)
+	blobPath, err := destBlobPath(d.ref, blobDigest, d.sharedBlobDir)
 	if err != nil {
 		return err
 	}
@@ -203,7 +208,7 @@ func (d *ociImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
-	blobPath, err := d.ref.blobPath(info.Digest, d.sharedBlobDir)
+	blobPath, err := destBlobPath(d.ref, info.Digest, d.sharedBlobDir)
 	if err != nil {
 		return false, private.ReusedBlob{}, err
 	}
@@ -240,7 +245,7 @@ func (d *ociImageDestination) PutManifest(ctx context.Context, m []byte, instanc
 		}
 	}
 
-	blobPath, err := d.ref.blobPath(digest, d.sharedBlobDir)
+	blobPath, err := destBlobPath(d.ref, digest, d.sharedBlobDir)
 	if err != nil {
 		return err
 	}
@@ -311,14 +316,14 @@ func (d *ociImageDestination) CommitWithOptions(ctx context.Context, options pri
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(d.ref.ociLayoutPath(), layoutBytes, 0o644); err != nil {
+	if err := os.WriteFile(destOciLayoutPath(d.ref), layoutBytes, 0o644); err != nil {
 		return err
 	}
 	indexJSON, err := json.Marshal(d.index)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(d.ref.indexPath(), indexJSON, 0o644)
+	return os.WriteFile(destIndexPath(d.ref), indexJSON, 0o644)
 }
 
 // PutBlobFromLocalFileOption is unused but may receive functionality in the future.
@@ -402,7 +407,7 @@ func ensureParentDirectoryExists(path string) error {
 // indexExists checks whether the index location specified in the OCI reference exists.
 // The implementation is opinionated, since in case of unexpected errors false is returned
 func indexExists(ref ociReference) bool {
-	err := fileutils.Exists(ref.indexPath())
+	err := fileutils.Exists(destIndexPath(ref))
 	if err == nil {
 		return true
 	}
@@ -410,4 +415,46 @@ func indexExists(ref ociReference) bool {
 		return false
 	}
 	return true
+}
+
+// destGetIndex reads an index within the OCI layout used in ref.
+func destGetIndex(ref ociReference) (*imgspecv1.Index, error) {
+	return destParseJSON[imgspecv1.Index](destIndexPath(ref))
+}
+
+func destParseJSON[T any](path string) (*T, error) {
+	content, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer content.Close()
+
+	obj := new(T)
+	if err := json.NewDecoder(content).Decode(obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// destOciLayoutPath returns a path for the oci-layout within a directory using OCI conventions.
+func destOciLayoutPath(ref ociReference) string {
+	return filepath.Join(ref.dir, imgspecv1.ImageLayoutFile)
+}
+
+// destIndexPath returns a path for the index.json within a directory using OCI conventions.
+func destIndexPath(ref ociReference) string {
+	return filepath.Join(ref.dir, filepath.FromSlash(indexFSPath()))
+}
+
+// destBlobPath returns a path for a blob within a directory using OCI image-layout conventions.
+func destBlobPath(ref ociReference, digest digest.Digest, sharedBlobDir string) (string, error) {
+	fsPath, err := blobFSPath(digest, sharedBlobDir != "")
+	if err != nil {
+		return "", err
+	}
+	if sharedBlobDir != "" {
+		return filepath.Join(sharedBlobDir, filepath.FromSlash(fsPath)), nil
+	} else {
+		return filepath.Join(ref.dir, filepath.FromSlash(fsPath)), nil
+	}
 }

@@ -26,6 +26,7 @@ import (
 	drivers "go.podman.io/storage/drivers"
 	"go.podman.io/storage/internal/dedup"
 	"go.podman.io/storage/internal/driver"
+	"go.podman.io/storage/internal/splitfdstreamserver"
 	"go.podman.io/storage/internal/tempdir"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/directory"
@@ -285,6 +286,18 @@ type Store interface {
 	// the commit argument is false, the image and layers are not removed,
 	// but the list of layers which would be removed is still returned.
 	DeleteImage(id string, commit bool) (layers []string, err error)
+
+	// DeleteImageWithSize is like DeleteImage, and additionally returns an
+	// estimate of the number of bytes the removal released, that is the
+	// removed layers and the image's big data.  It is smaller than the size of
+	// the image whenever the image shares layers with an image that is not
+	// removed, and it is -1 if an error occurred.
+	//
+	// The estimate is intended to reflect the space freed on disk, but it is
+	// not accurate: layers are measured as their uncompressed tar
+	// representation, and the directories removed along with them are not
+	// counted.
+	DeleteImageWithSize(id string, commit bool) (layers []string, size int64, err error)
 
 	// DeleteContainer removes the specified container and its layer.  If
 	// there is no matching container, or if the container exists but its
@@ -809,6 +822,14 @@ type store struct {
 	disableVolatile bool
 	transientStore  bool
 
+	// splitFDStreamLock protects splitFDStreamServer.  It is not graphLock:
+	// Shutdown stops the server while holding no lock, because what it
+	// waits for takes the store's locks.
+	splitFDStreamLock sync.Mutex
+	// splitFDStreamServer serves the sockets handed out by
+	// SplitFDStreamStore.Socket.  It is created on first use.
+	splitFDStreamServer *splitfdstreamserver.Server
+
 	// The following fields can only be accessed with graphLock held.
 	graphLockLastWrite lockfile.LastWrite
 	// FIXME: This field is only set when holding graphLock, but locking rules of the driver
@@ -818,8 +839,15 @@ type store struct {
 	roLayerStoresUseGetters []roLayerStore // Almost all users should use the provided accessors instead of accessing this field directly.
 
 	// FIXME: The following fields need locking, and don’t have it.
-	additionalUIDs *idSet // Set by getAvailableIDs()
-	additionalGIDs *idSet // Set by getAvailableIDs()
+	// additionalIDsSet is true once getAvailableIDs() has looked up the IDs; the result is
+	// cached for the lifetime of the store, even on failure, because the mappings must not
+	// change while containers using the previous ones may still be running.
+	additionalIDsSet bool
+	// additionalUIDs and additionalGIDs are set by getAvailableIDs(). A nil *idSet is a valid empty set.
+	additionalUIDs *idSet
+	additionalGIDs *idSet
+	// additionalIDsErr is a non-fatal lookup error, only used to improve the error when no IDs are available.
+	additionalIDsErr error
 }
 
 // GetStore attempts to find an already-created Store object matching the
@@ -932,8 +960,12 @@ func GetStore(options types.StoreOptions) (Store, error) {
 		disableVolatile:     options.DisableVolatile,
 		transientStore:      options.TransientStore,
 
-		additionalUIDs: nil,
-		additionalGIDs: nil,
+		// These fields are explicitly initialized, although they have the default values and it seems
+		// unnecessary, because they are only used on Linux and this silences an “unused” warning.
+		additionalIDsSet: false,
+		additionalUIDs:   nil,
+		additionalGIDs:   nil,
+		additionalIDsErr: nil,
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -1912,7 +1944,7 @@ func (s *store) imageTopLayerForMapping(image *Image, ristore roImageStore, rlst
 	// By construction, createMappedLayer can only be true if ristore == s.imageStore.
 	if err = s.imageStore.addMappedTopLayer(image.ID, mappedLayer.ID); err != nil {
 		if err2 := rlstore.deleteWhileHoldingLock(mappedLayer.ID); err2 != nil {
-			err = fmt.Errorf("deleting layer %q: %v: %w", mappedLayer.ID, err2, err)
+			err = fmt.Errorf("deleting layer %q: %v: %w", mappedLayer.ID, err2, err) //nolint:errorlint // keep both errors on one line
 		}
 		return nil, fmt.Errorf("registering ID-mapped layer with image %q: %w", image.ID, err)
 	}
@@ -2745,7 +2777,21 @@ func (s *store) DeleteLayer(id string) (retErr error) {
 }
 
 func (s *store) DeleteImage(id string, commit bool) (layers []string, retErr error) {
+	layers, _, err := s.deleteImage(id, commit, false)
+	return layers, err
+}
+
+func (s *store) DeleteImageWithSize(id string, commit bool) (layers []string, size int64, retErr error) {
+	return s.deleteImage(id, commit, true)
+}
+
+// deleteImage implements DeleteImage, and computes the size of the removed
+// layers if withSize is set.  Measuring the layers here, rather than in a
+// separate call, keeps the size consistent with the removal: it is determined
+// while holding the lock that removes them.
+func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, size int64, retErr error) {
 	layersToRemove := []string{}
+	var removedSize int64
 	cleanupFunctions := []tempdir.CleanupTempDirFunc{}
 	defer func() {
 		if cleanupErr := tempdir.CleanupTemporaryDirectories(cleanupFunctions...); cleanupErr != nil {
@@ -2773,6 +2819,12 @@ func (s *store) DeleteImage(id string, commit bool) (layers []string, retErr err
 				return err
 			}
 			id = image.ID
+			if withSize {
+				// The big data is removed along with the image.
+				for _, bigDataSize := range image.BigDataSizes {
+					removedSize += bigDataSize
+				}
+			}
 			containers, err := s.containerStore.Containers()
 			if err != nil {
 				return err
@@ -2855,6 +2907,25 @@ func (s *store) DeleteImage(id string, commit bool) (layers []string, retErr err
 		if !imageFound {
 			return ErrNotAnImage
 		}
+		if withSize {
+			// The layers must be measured before they are removed.
+			for _, layer := range layersToRemove {
+				layerSize, err := rlstore.Size(layer)
+				if err != nil {
+					return err
+				}
+				if layerSize == -1 {
+					// The size is unknown, for instance for a layer that
+					// only recorded a TOC digest, so it must be computed,
+					// which can be slow as it might have to walk all files.
+					layerSize, err = rlstore.DiffSize("", layer)
+					if err != nil {
+						return err
+					}
+				}
+				removedSize += layerSize
+			}
+		}
 		if commit {
 			for _, layer := range layersToRemove {
 				cf, err := rlstore.deferredDelete(layer)
@@ -2866,9 +2937,9 @@ func (s *store) DeleteImage(id string, commit bool) (layers []string, retErr err
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, -1, err
 	}
-	return layersToRemove, nil
+	return layersToRemove, removedSize, nil
 }
 
 func (s *store) DeleteContainer(id string) (retErr error) {
@@ -3833,6 +3904,15 @@ func (s *store) FromContainerRunDirectory(id, file string) ([]byte, error) {
 
 func (s *store) Shutdown(force bool) ([]string, error) {
 	mounted := []string{}
+
+	// Stop serving layers before taking any lock: a request being served
+	// takes the store's locks, and stopping waits for it to be done.
+	s.splitFDStreamLock.Lock()
+	if s.splitFDStreamServer != nil {
+		s.splitFDStreamServer.Stop()
+		s.splitFDStreamServer = nil
+	}
+	s.splitFDStreamLock.Unlock()
 
 	if err := s.startUsingGraphDriver(); err != nil {
 		return mounted, err

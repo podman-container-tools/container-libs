@@ -2,7 +2,10 @@ package passdriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,9 +14,17 @@ import (
 
 const gpgTestID = "testing@passdriver"
 
+// setupDriver configures a driver for tests under a single temp directory, including
+// the root, sibling directory (storex) for testing prefix collisions, and gpg homedir.
 func setupDriver(t *testing.T) *Driver {
-	base := t.TempDir()
-	gpghomedir := t.TempDir()
+	t.Helper()
+	tmpdir := t.TempDir()
+	base := filepath.Join(tmpdir, "store")
+	sibling := filepath.Join(tmpdir, "storex")
+	gpghomedir := filepath.Join(tmpdir, "gpg")
+	require.NoError(t, os.MkdirAll(base, 0o755))
+	require.NoError(t, os.MkdirAll(sibling, 0o755))
+	require.NoError(t, os.MkdirAll(gpghomedir, 0o755))
 
 	driver, err := NewDriver(map[string]string{
 		"root":       base,
@@ -26,6 +37,21 @@ func setupDriver(t *testing.T) *Driver {
 	require.NoError(t, err)
 
 	return driver
+}
+
+func TestDriverConfig(t *testing.T) {
+	driver, err := NewDriver(map[string]string{
+		"gpg_program": "gpg-wrapper",
+		"show_stderr": "true",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "gpg-wrapper", driver.GPGProgram)
+	require.True(t, driver.ShowGPGStderr)
+
+	driver, err = NewDriver(nil)
+	require.NoError(t, err)
+	require.Equal(t, "gpg", driver.GPGProgram)
+	require.False(t, driver.ShowGPGStderr)
 }
 
 func TestStoreAndLookup(t *testing.T) {
@@ -54,6 +80,12 @@ func TestStoreAndLookup(t *testing.T) {
 		{
 			name:        "storing into a sneaky key fails",
 			key:         "../../../sneaky",
+			value:       []byte("abc"),
+			expStoreErr: define.ErrInvalidKey,
+		},
+		{
+			name:        "storing with root path prefix collision fails",
+			key:         "../storex/marker",
 			value:       []byte("abc"),
 			expStoreErr: define.ErrInvalidKey,
 		},
@@ -109,6 +141,11 @@ func TestLookup(t *testing.T) {
 			key:    "../../../etc/shadow",
 			expErr: define.ErrInvalidKey,
 		},
+		{
+			name:   "lookup with root path prefix collision fails",
+			key:    "../storex/marker",
+			expErr: define.ErrInvalidKey,
+		},
 	}
 
 	for _, tc := range cases {
@@ -121,6 +158,27 @@ func TestLookup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecryptFailureDoesNotLookLikeMissingSecret(t *testing.T) {
+	driver := setupDriver(t)
+	key := filepath.Join(driver.Root, "broken.gpg")
+	contents := []byte("invalid GPG ciphertext")
+	require.NoError(t, os.WriteFile(key, contents, 0o600))
+
+	_, err := driver.Lookup("broken")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, define.ErrNoSuchSecret)
+	require.ErrorContains(t, err, "decrypting secret broken")
+
+	err = driver.Store("broken", []byte("replacement"))
+	require.ErrorIs(t, err, define.ErrSecretIDExists)
+	stored, err := os.ReadFile(key)
+	require.NoError(t, err)
+	require.Equal(t, contents, stored)
+
+	_, err = driver.Lookup("missing")
+	require.True(t, errors.Is(err, define.ErrNoSuchSecret))
 }
 
 func TestList(t *testing.T) {
@@ -155,6 +213,11 @@ func TestDelete(t *testing.T) {
 		{
 			name:   "using a sneaky path fails",
 			key:    "../../../etc/shadow",
+			expErr: define.ErrInvalidKey,
+		},
+		{
+			name:   "delete with root path prefix collision fails",
+			key:    "../storex/marker",
 			expErr: define.ErrInvalidKey,
 		},
 	}

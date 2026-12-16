@@ -15,6 +15,9 @@ on:
       runner:
         required: true
         type: string
+      testflags:
+        required: false
+        type: string
       timeout:
         required: false
         type: number
@@ -26,7 +29,7 @@ env:
   # CI automation repo release for the VM image downloads in ci.sh.
   # ENV is managed by renovate, do not change the name without
   # updating the renovate config in the automation repo.
-  AUTOMATION_RELEASE: 20260722t094115z
+  AUTOMATION_RELEASE: 20261120t160112z
 
 jobs:
   lima:
@@ -51,12 +54,14 @@ jobs:
       # stored by github somewhere else.
 
       - name: Run test on lima
+        env:
+          TESTFLAGS: "${{ inputs.testflags || '' }}"
         run: | # zizmor: ignore[template-injection]
           ./hack/ci/ci.sh ${{ inputs.module }} ${{ inputs.distro }} ${{ inputs.variant }}
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: "logs-${{ inputs.module }}-${{ inputs.distro }}-${{ inputs.variant }}"
           path: |

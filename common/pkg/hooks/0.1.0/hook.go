@@ -71,7 +71,8 @@ func Read(content []byte) (hook *current.Hook, err error) {
 		When: current.When{
 			Commands:      raw.Cmds,
 			HasBindMounts: raw.HasBindMounts,
-			Or:            true,
+			// Or is deprecated in v1.0.0, but 0.1.0 hooks require any-of matching.
+			Or: true,
 		},
 		Stages: raw.Stages,
 	}

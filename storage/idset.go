@@ -10,6 +10,7 @@ import (
 )
 
 // idSet represents a set of integer IDs. It is stored as an ordered set of intervals.
+// A nil *idSet is a valid empty set, and all methods accept it.
 type idSet struct {
 	set *intervalset.ImmutableSet
 }
@@ -24,7 +25,7 @@ func newIDSet(intervals []interval) *idSet {
 
 // getHostIDs returns all the host ids in the id map.
 func getHostIDs(idMaps []idtools.IDMap) *idSet {
-	var intervals []interval
+	intervals := make([]interval, 0, len(idMaps))
 	for _, m := range idMaps {
 		intervals = append(intervals, interval{start: m.HostID, end: m.HostID + m.Size})
 	}
@@ -33,7 +34,7 @@ func getHostIDs(idMaps []idtools.IDMap) *idSet {
 
 // getContainerIDs returns all the container ids in the id map.
 func getContainerIDs(idMaps []idtools.IDMap) *idSet {
-	var intervals []interval
+	intervals := make([]interval, 0, len(idMaps))
 	for _, m := range idMaps {
 		intervals = append(intervals, interval{start: m.ContainerID, end: m.ContainerID + m.Size})
 	}

@@ -32,6 +32,51 @@ func testConfigPath(path string) *configfile.File {
 }
 
 var _ = Describe("Config", func() {
+	It("parses healthcheck event settings independently", func() {
+		tests := []struct {
+			name              string
+			contents          string
+			healthcheckEvents bool
+			eventsOnChange    bool
+		}{
+			{
+				name:              "both settings omitted",
+				healthcheckEvents: true, // Existing default remains true.
+				eventsOnChange:    false,
+			},
+			{
+				name:              "existing setting true",
+				contents:          "[engine]\nhealthcheck_events = true\n",
+				healthcheckEvents: true,
+				eventsOnChange:    false,
+			},
+			{
+				name:              "existing setting false",
+				contents:          "[engine]\nhealthcheck_events = false\n",
+				healthcheckEvents: false,
+				eventsOnChange:    false,
+			},
+			{
+				name:              "on-change enabled independently",
+				contents:          "[engine]\nhealthcheck_events = false\nhealthcheck_events_on_change = true\n",
+				healthcheckEvents: false,
+				eventsOnChange:    true,
+			},
+		}
+
+		for _, test := range tests {
+			By(test.name)
+			path := filepath.Join(GinkgoT().TempDir(), "containers.conf")
+			err := os.WriteFile(path, []byte(test.contents), 0o600)
+			gomega.Expect(err).ToNot(gomega.HaveOccurred())
+
+			config, err := newLocked(&Options{}, testConfigPath(path))
+			gomega.Expect(err).ToNot(gomega.HaveOccurred())
+			gomega.Expect(config.Engine.HealthcheckEvents).To(gomega.Equal(test.healthcheckEvents))
+			gomega.Expect(config.Engine.HealthcheckEventsOnChange).To(gomega.Equal(test.eventsOnChange))
+		}
+	})
+
 	Describe("ValidateConfig", func() {
 		It("should succeed with default config", func() {
 			// Given
@@ -46,6 +91,7 @@ var _ = Describe("Config", func() {
 			gomega.Expect(defaultConfig.Containers.PidsLimit).To(gomega.BeEquivalentTo(2048))
 			gomega.Expect(defaultConfig.Containers.Privileged).To(gomega.BeFalse())
 			gomega.Expect(defaultConfig.Containers.ReadOnly).To(gomega.BeFalse())
+			gomega.Expect(defaultConfig.Containers.DefaultSysctls.Get()).To(gomega.Equal([]string{"net.ipv4.ping_group_range=0 0"}))
 			gomega.Expect(defaultConfig.Engine.ServiceTimeout).To(gomega.BeEquivalentTo(5))
 			gomega.Expect(defaultConfig.Engine.CompressionFormat).To(gomega.BeEquivalentTo("gzip"))
 			gomega.Expect(defaultConfig.Engine.CompressionLevel).To(gomega.BeNil())
@@ -67,6 +113,25 @@ var _ = Describe("Config", func() {
 			gomega.Expect(path).To(gomega.BeEquivalentTo("/var/tmp"))
 			gomega.Expect(defaultConfig.Engine.Retry).To(gomega.BeEquivalentTo(3))
 			gomega.Expect(defaultConfig.Engine.RetryDelay).To(gomega.Equal(""))
+		})
+
+		It("should default no_new_privileges to false", func() {
+			configPath := filepath.Join(GinkgoT().TempDir(), "containers.conf")
+			gomega.Expect(os.WriteFile(configPath, nil, 0o644)).To(gomega.Succeed())
+
+			loadedConfig, err := newLocked(&Options{}, testConfigPath(configPath))
+			gomega.Expect(err).ToNot(gomega.HaveOccurred())
+			gomega.Expect(loadedConfig.Containers.NoNewPrivileges).To(gomega.BeFalse())
+		})
+
+		It("should load no_new_privileges from config", func() {
+			configPath := filepath.Join(GinkgoT().TempDir(), "containers.conf")
+			configContents := []byte("[containers]\nno_new_privileges = true\n")
+			gomega.Expect(os.WriteFile(configPath, configContents, 0o644)).To(gomega.Succeed())
+
+			loadedConfig, err := newLocked(&Options{}, testConfigPath(configPath))
+			gomega.Expect(err).ToNot(gomega.HaveOccurred())
+			gomega.Expect(loadedConfig.Containers.NoNewPrivileges).To(gomega.BeTrue())
 		})
 
 		It("should succeed with devices", func() {
@@ -312,6 +377,7 @@ image_copy_tmp_dir="storage"`
 			gomega.Expect(config.Containers.PidsLimit).To(gomega.BeEquivalentTo(2048))
 			gomega.Expect(config.Containers.BaseHostsFile).To(gomega.BeEquivalentTo("/etc/hosts2"))
 			gomega.Expect(config.Containers.HostContainersInternalIP).To(gomega.BeEquivalentTo("1.2.3.4"))
+			gomega.Expect(config.Containers.DefaultSysctls.Get()).To(gomega.Equal([]string{}))
 			gomega.Expect(config.Engine.ImageVolumeMode).To(gomega.BeEquivalentTo("tmpfs"))
 			gomega.Expect(config.Engine.SSHConfig).To(gomega.Equal("/foo/bar/.ssh/config"))
 
@@ -319,6 +385,7 @@ image_copy_tmp_dir="storage"`
 			gomega.Expect(config.Containers.CgroupConf.Get()).To(gomega.Equal(cgroupConf))
 			gomega.Expect(*config.Containers.OOMScoreAdj).To(gomega.Equal(int(750)))
 			gomega.Expect(config.Engine.KubeGenerateType).To(gomega.Equal("pod"))
+			gomega.Expect(config.Engine.ForcePortListen).To(gomega.BeTrue())
 		})
 
 		It("contents of passed-in file should override others", func() {

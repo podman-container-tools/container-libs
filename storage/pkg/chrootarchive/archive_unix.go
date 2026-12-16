@@ -68,13 +68,17 @@ func untar() {
 
 	// FreeBSD doesn't have proc/self, but we can handle it here
 	if root == procPathForFd(rootFileDescriptor) {
-		// Take ownership to ensure it's closed; no need to leak
-		// this afterwards.
-		rootFd := os.NewFile(rootFileDescriptor, "tar-root")
-		defer rootFd.Close()
-		if err := unix.Fchdir(int(rootFd.Fd())); err != nil {
-			fatal(err)
-		}
+		func() { // A scope for defer
+			// Take ownership and close the fd before chroot: on FreeBSD,
+			// chroot(2) fails with EPERM when the process holds an open
+			// directory fd and its root is not the system root, as in a
+			// jail (kern.chroot_allow_open_directories=1).
+			rootFd := os.NewFile(rootFileDescriptor, "tar-root")
+			defer rootFd.Close()
+			if err := unix.Fchdir(int(rootFd.Fd())); err != nil {
+				fatal(err)
+			}
+		}()
 		root = "."
 	} else if root == "" {
 		root = dst
@@ -166,15 +170,11 @@ func invokeUnpack(decompressedArchive io.Reader, dest *unpackDestination, option
 		// we need to exhaust `xz`'s output, otherwise the `xz` side will be
 		// pending on write pipe forever
 		if _, err := io.Copy(io.Discard, decompressedArchive); err != nil {
-			return fmt.Errorf("%w\nexhausting input failed (error: %w)", errorOut, err)
+			return fmt.Errorf("%w\nexhausting input failed (error: %w)", errorOut, err) //nolint:errorlint // keep both errors unwrapable
 		}
 
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			status := exitErr.ExitCode()
-			if status == statusCodeENOSPC {
-				return unix.ENOSPC
-			}
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == statusCodeENOSPC {
+			return unix.ENOSPC
 		}
 
 		return errorOut
@@ -238,6 +238,13 @@ func invokePack(srcPath string, options *archive.TarOptions, root string) (io.Re
 	if strings.HasSuffix(srcPath, "/") && !strings.HasSuffix(relSrc, "/") {
 		relSrc += "/"
 	}
+
+	var optionsCopy archive.TarOptions
+	if options != nil {
+		optionsCopy = *options
+	}
+	optionsCopy.InternalRunningInMinimalChroot = true
+	options = &optionsCopy
 
 	cmd := reexec.Command("storage-tar", relSrc, root)
 

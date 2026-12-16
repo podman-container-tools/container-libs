@@ -24,12 +24,11 @@ which has the same feature, as well as seeking in the resulting file.
 The only drawback is a slightly bigger overhead compared to this and pure gzip. 
 See a comparison below.
 
-[![GoDoc][1]][2] [![Build Status][3]][4]
+[![GoDoc][1]][2] ![Build Status][3]
 
 [1]: https://godoc.org/github.com/klauspost/pgzip?status.svg
 [2]: https://godoc.org/github.com/klauspost/pgzip
-[3]: https://travis-ci.org/klauspost/pgzip.svg
-[4]: https://travis-ci.org/klauspost/pgzip
+[3]: https://github.com/klauspost/pgzip/actions/workflows/go.yml/badge.svg
 
 Installation
 ====
@@ -51,8 +50,15 @@ To use as a replacement for gzip, exchange
 with 
 ```import gzip "github.com/klauspost/pgzip"```.
 
+To use as a replacement for zlib, exchange 
+
+```import "compress/zlib"``` 
+with 
+```import zlib "github.com/klauspost/pgzip/zlib"```.
+
 # Changes
 
+* Dec 14, 2026: Added level 10, `UltraCompression`, to gzip and zlib writers.
 * Oct 6, 2016: Fixed an issue if the destination writer returned an error.
 * Oct 6, 2016: Better buffer reuse, should now generate less garbage.
 * Oct 6, 2016: Output does not change based on write sizes.
@@ -81,6 +87,10 @@ To get any performance gains, you should at least be compressing more than 1 meg
 You should at least have a block size of 100k and at least a number of blocks that match the number of cores your would like to utilize, but about twice the number of blocks would be the best.
 
 Another side effect of this is, that it is likely to speed up your other code, since writes to the compressor only blocks if the compressor is already compressing the number of blocks you have specified. This also means you don't have worry about buffering input to the compressor.
+
+Level 10, `UltraCompression`, gives output that is typically about 4% smaller than level 9 (`BestCompression`) and decompresses about as fast, but compresses about 10 times slower. See [compress](https://github.com/klauspost/compress#deflate-usage) for details.
+Each block compressed in parallel holds its own encoder of up to about 20 MB, so memory use grows with the number of blocks set by `SetConcurrency`.
+`compress/gzip` and `compress/zlib` do not accept level 10.
 
 ## Decompression
 

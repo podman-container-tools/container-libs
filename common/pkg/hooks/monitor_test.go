@@ -14,7 +14,7 @@ import (
 )
 
 func TestMonitorOneDirGood(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	dir := t.TempDir()
 
 	manager, err := New(ctx, []string{dir}, []string{})
@@ -109,7 +109,7 @@ func TestMonitorOneDirGood(t *testing.T) {
 }
 
 func TestMonitorTwoDirGood(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	primaryDir := t.TempDir()
 	fallbackDir := t.TempDir()
 
@@ -154,12 +154,11 @@ func TestMonitorTwoDirGood(t *testing.T) {
 
 	primaryPath := filepath.Join(primaryDir, "a.json")
 	primaryJSON := fmt.Appendf(nil, "{\"version\": \"1.0.0\", \"hook\": {\"path\": \"%s\", \"timeout\": 1}, \"when\": {\"always\": true}, \"stages\": [\"prestart\"]}", path)
-	one := 1
 	primaryInjected := &rspec.Hooks{
 		CreateRuntime: []rspec.Hook{
 			{
 				Path:    path,
-				Timeout: &one,
+				Timeout: new(1),
 			},
 		},
 	}
@@ -307,7 +306,7 @@ func TestMonitorTwoDirGood(t *testing.T) {
 }
 
 func TestMonitorBadWatcher(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	manager, err := New(ctx, []string{}, []string{})
 	if err != nil {

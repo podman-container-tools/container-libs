@@ -15,10 +15,10 @@ func TestShortNameAliasConfNonempty(t *testing.T) {
 		{},
 		{Aliases: map[string]string{}},
 	} {
-		copy := c // A shallow copy
-		res := copy.nonempty()
+		copied := c // A shallow copy
+		res := copied.nonempty()
 		assert.False(t, res, c)
-		assert.Equal(t, c, copy, c) // Ensure the method did not change the original value
+		assert.Equal(t, c, copied, c) // Ensure the method did not change the original value
 	}
 
 	res := (&shortNameAliasConf{}).nonempty()
@@ -26,10 +26,10 @@ func TestShortNameAliasConfNonempty(t *testing.T) {
 	for _, c := range []shortNameAliasConf{
 		{Aliases: map[string]string{"a": "example.com/b"}},
 	} {
-		copy := c // A shallow copy
-		res := copy.nonempty()
+		copied := c // A shallow copy
+		res := copied.nonempty()
 		assert.True(t, res, c)
-		assert.Equal(t, c, copy, c) // Ensure the method did not change the original value
+		assert.Equal(t, c, copied, c) // Ensure the method did not change the original value
 	}
 }
 
@@ -107,8 +107,6 @@ func TestValidateShortName(t *testing.T) {
 
 func TestResolveShortNameAlias(t *testing.T) {
 	tmp := filepath.Join(t.TempDir(), "aliases.conf")
-	err := os.WriteFile(tmp, []byte{}, 0o644)
-	require.NoError(t, err)
 
 	sys := &types.SystemContext{
 		SystemRegistriesConfPath:    "testdata/aliases.conf",
@@ -158,6 +156,10 @@ func TestResolveShortNameAlias(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, value)
 	assert.Equal(t, "testdata/aliases.conf", path)
+
+	// User conf file is missing, lock file should be omitted for reads.
+	assert.NoFileExists(t, tmp)
+	assert.NoFileExists(t, tmp+".lock")
 }
 
 func TestAliasesWithDropInConfigs(t *testing.T) {

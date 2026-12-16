@@ -10,10 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/pkg/blobinfocache/memory"
 	"go.podman.io/storage"
 	"go.podman.io/storage/pkg/archive"
 )
+
+var _ private.ImageReference = (*storageReference)(nil)
 
 func TestNewReference(t *testing.T) {
 	newStore(t)
@@ -37,7 +40,9 @@ func TestStorageReferenceTransport(t *testing.T) {
 	transport := ref.Transport()
 	st, ok := transport.(*storageTransport)
 	require.True(t, ok)
-	assert.Equal(t, *(Transport.(*storageTransport)), *st)
+	transportAsStorage, ok := Transport.(*storageTransport)
+	require.True(t, ok)
+	assert.Equal(t, *transportAsStorage, *st)
 }
 
 // A common list of reference formats to test for the various ImageReference methods.

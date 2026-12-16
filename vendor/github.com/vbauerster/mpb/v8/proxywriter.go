@@ -5,72 +5,59 @@ import (
 	"time"
 )
 
-type proxyWriteCloser struct {
+type proxyWriter struct {
 	w   io.Writer
 	bar *Bar
 }
 
-func (x proxyWriteCloser) Write(p []byte) (int, error) {
+func (x proxyWriter) Write(p []byte) (int, error) {
 	n, err := x.w.Write(p)
 	x.bar.IncrBy(n)
 	return n, err
 }
 
-func (x proxyWriteCloser) Close() error {
-	if wc, ok := x.w.(io.WriteCloser); ok {
-		return wc.Close()
-	}
-	return nil
-}
-
-type proxyReaderFrom struct {
-	proxyWriteCloser
-	rf io.ReaderFrom
-}
-
-func (x proxyReaderFrom) ReadFrom(r io.Reader) (int64, error) {
-	return x.rf.ReadFrom(proxyReadCloser{r, x.bar})
-}
-
-type ewmaProxyWriteCloser struct {
+type proxyWriteReaderFrom struct {
 	w   io.Writer
 	bar *Bar
 }
 
-func (x ewmaProxyWriteCloser) Write(p []byte) (int, error) {
+func (x proxyWriteReaderFrom) Write(p []byte) (int, error) {
+	n, err := x.w.Write(p)
+	x.bar.IncrBy(n)
+	return n, err
+}
+
+func (x proxyWriteReaderFrom) ReadFrom(r io.Reader) (int64, error) {
+	return x.w.(io.ReaderFrom).ReadFrom(proxyReader{r, x.bar})
+}
+
+// ewmaProxyWriteReaderFrom implements its own io.ReaderFrom which will shadow any
+// io.ReaderFrom implementation of the underlying io.Writer. This is necessary to
+// correctly track ewma counters.
+type ewmaProxyWriteReaderFrom struct {
+	w   io.Writer
+	bar *Bar
+}
+
+// This Write method is fallback in case ewmaProxyWriteReaderFrom is wrapped in
+// a wrapper that does not forward its ReadFrom method.
+func (x ewmaProxyWriteReaderFrom) Write(p []byte) (int, error) {
 	start := time.Now()
 	n, err := x.w.Write(p)
 	x.bar.EwmaIncrBy(n, time.Since(start))
 	return n, err
 }
 
-func (x ewmaProxyWriteCloser) Close() error {
-	if wc, ok := x.w.(io.WriteCloser); ok {
-		return wc.Close()
-	}
-	return nil
+func (x ewmaProxyWriteReaderFrom) ReadFrom(r io.Reader) (int64, error) {
+	return copyBuffer(x.w, r, nil, x.bar)
 }
 
-type ewmaProxyReaderFrom struct {
-	ewmaProxyWriteCloser
-	rf io.ReaderFrom
-}
-
-func (x ewmaProxyReaderFrom) ReadFrom(r io.Reader) (int64, error) {
-	return x.rf.ReadFrom(ewmaProxyReadCloser{r, x.bar})
-}
-
-func newProxyWriter(w io.Writer, b *Bar, hasEwma bool) io.WriteCloser {
-	if hasEwma {
-		epw := ewmaProxyWriteCloser{w, b}
-		if rf, ok := w.(io.ReaderFrom); ok {
-			return ewmaProxyReaderFrom{epw, rf}
-		}
-		return epw
+func newProxyWriter(b *Bar, w io.Writer) io.Writer {
+	if len(b.ewmaDecorators) > 0 {
+		return ewmaProxyWriteReaderFrom{w, b}
 	}
-	pw := proxyWriteCloser{w, b}
-	if rf, ok := w.(io.ReaderFrom); ok {
-		return proxyReaderFrom{pw, rf}
+	if _, ok := w.(io.ReaderFrom); ok {
+		return proxyWriteReaderFrom{w, b}
 	}
-	return pw
+	return proxyWriter{w, b}
 }

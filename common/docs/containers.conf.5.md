@@ -175,7 +175,7 @@ Note, by default container engines using containers.conf, run with less
 capabilities than Docker. Docker runs additionally with "AUDIT_WRITE", "MKNOD" and "NET_RAW". If you need to add one of these capabilities for a
 particular container, you can use the --cap-add option or edit your system's containers.conf.
 
-**default_sysctls**=[]
+**default_sysctls**=["net.ipv4.ping_group_range=0 0"]
 
 A list of sysctls to be set in containers by default,
 specified as "name=value".
@@ -345,6 +345,12 @@ Do not modify the `/etc/hosts` file in the container. Podman assumes control
 over the container's `/etc/hosts` file by default; refer to the `--add-host`
 CLI option for details. To disable this, either set this config to `true`, or
 use the functionally identical `--no-hosts` CLI option.
+
+**no_new_privileges**=false
+
+Prevent processes in containers from gaining additional privileges, for example
+through setuid or setgid executables. This is equivalent to setting
+`--security-opt=no-new-privileges` for each container.
 
 **oom_score_adj**=0
 
@@ -618,8 +624,10 @@ Determines whether the engine will reserve ports on the host when they are
 forwarded to containers. When enabled, when ports are forwarded to containers,
 they are held open by conmon as long as the container is running, ensuring that
 they cannot be reused by other programs on the host. However, this can cause
-significant memory usage if a container has many ports forwarded to it.
-Disabling this can save memory.
+increased memory usage if a container has many ports forwarded to it.
+Disabling this can save memory but is not recommended as port conflicts are not noticed.
+Note this option is only used for rootful container when ports are forwarded via firewall rules.
+Rootless containers using pasta(1) always have to bind each port.
 
 **env**=[]
 
@@ -661,6 +669,19 @@ Valid values are: `file`, `journald`, and `none`.
 Creates a more verbose container-create event which includes a JSON payload
 with detailed information about the container.  Set to false by default.
 
+**force_port_listen**=false
+
+For rootful containers when reserving the ports Podman will not use listen()
+on TCP ports by default as connections are forwarded via firewall rules.
+This is done to ensure if the firewall rule is bypassed, i.e. a connection
+to "::1", the connection will be correctly refused and not hang forever as we
+never accept() them.
+For applications which only monitor the listening state of a socket it means they
+will not see the bound port then. In that case this option can be set to true in
+order to force Podman to also call listen() on the ports.
+Also see the **enable_port_reservation** option.
+
+
 **healthcheck_events**=true|false
 
 Whenever Podman should log healthcheck events.
@@ -671,6 +692,14 @@ to know when a healthcheck is run or failed allow users to turn it off by
 setting it to false.
 
 Default is true.
+
+**healthcheck_events_on_change**=true|false
+
+When enabled, healthcheck events are emitted only when the health status
+changes instead of for every healthcheck run. This setting only applies when
+**healthcheck_events** is true.
+
+Default is false.
 
 **helper_binaries_dir**=["/usr/libexec/podman", ...]
 
@@ -796,10 +825,10 @@ If this is changed, a lock renumbering must be performed, using the `podman syst
 
 Set the exit policy of the pod when the last container exits.  Supported policies are:
 
-| Exit Policy        | Description                                                                 |
-| ------------------ | --------------------------------------------------------------------------- |
-| *continue*         | The pod continues running when the last container exits. Used by default.   |
-| *stop*             | The pod is stopped when the last container exits. Used in `play kube`.      |
+| Exit Policy | Description                                                               |
+| ----------- | ------------------------------------------------------------------------- |
+| *continue*  | The pod continues running when the last container exits. Used by default. |
+| *stop*      | The pod is stopped when the last container exits. Used in `play kube`.    |
 
 **pull_policy**="always"|"missing"|"never"
 
@@ -836,7 +865,7 @@ The list of the OCI runtimes that support `--format=json`.
 
 The list of OCI runtimes that support running containers with KVM separation.
 
-**runtime_supports_nocgroups**=["crun", "crun-vm", "krun"]
+**runtime_supports_nocgroup**=["crun", "crun-vm", "krun"]
 
 The list of OCI runtimes that support running containers without CGroups.
 
@@ -1009,11 +1038,11 @@ On Mac, the default volumes are:
 Virtualization provider to be used for running a podman-machine VM. Empty value
 is interpreted as the default provider for the current host OS.
 
-| Platform | Default Virtualization provider         | Optional |
-| -------- | --------------------------------------- | -------- |
-| Linux    | "" (qemu)                               | None     |
-| Windows  | "" ("wsl": Windows Subsystem for Linux) | "hyperv" (Windows Server Virtualization) |
-| Mac      | "" ("libkrun": Launch machine via libkrun platform, optimized for sharing GPU with the machine) | "applehv" (Apple Hypervisor) |
+| Platform | Default Virtualization provider                                                                 | Optional                                 |
+| -------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Linux    | "" (qemu)                                                                                       | None                                     |
+| Windows  | "" ("wsl": Windows Subsystem for Linux)                                                         | "hyperv" (Windows Server Virtualization) |
+| Mac      | "" ("libkrun": Launch machine via libkrun platform, optimized for sharing GPU with the machine) | "applehv" (Apple Hypervisor)             |
 
 
 **rosetta**=false

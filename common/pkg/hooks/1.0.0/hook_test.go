@@ -19,14 +19,13 @@ func TestGoodRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	always := true
 	assert.Equal(t, &Hook{
 		Version: Version,
 		Hook: rspec.Hook{
 			Path: "/a/b/c",
 		},
 		When: When{
-			Always: &always,
+			Always: new(true),
 		},
 		Stages: []string{"prestart"},
 	}, hook)
@@ -41,14 +40,13 @@ func TestInvalidJSON(t *testing.T) {
 }
 
 func TestGoodValidate(t *testing.T) {
-	always := true
 	hook := &Hook{
 		Version: Version,
 		Hook: rspec.Hook{
 			Path: path,
 		},
 		When: When{
-			Always: &always,
+			Always: new(true),
 		},
 		Stages: []string{"prestart"},
 	}
@@ -102,6 +100,49 @@ func TestUnknownHookPath(t *testing.T) {
 	assert.Regexp(t, "^(faccessat|stat) does/not/exist: no such file or directory$", err.Error())
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("opaque wrapping for not-exist errors")
+	}
+}
+
+func TestStartContainerPathValidation(t *testing.T) {
+	tests := []struct {
+		name            string
+		stages          []string
+		extensionStages []string
+		expectedErr     error
+	}{
+		{
+			name:   "path need not exist in runtime namespace",
+			stages: []string{"startContainer"},
+		},
+		{
+			name:        "mixed-stage path must exist in runtime namespace",
+			stages:      []string{"startContainer", "poststart"},
+			expectedErr: os.ErrNotExist,
+		},
+		{
+			name:            "extension path need not exist in runtime namespace",
+			stages:          []string{"startContainer"},
+			extensionStages: []string{"startContainer"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			hook := Hook{
+				Version: "1.0.0",
+				Hook: rspec.Hook{
+					Path: filepath.Join(t.TempDir(), "exists-only-in-container"),
+				},
+				Stages: test.stages,
+			}
+
+			err := hook.Validate(test.extensionStages)
+			if test.expectedErr == nil {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, test.expectedErr)
+			}
+		})
 	}
 }
 

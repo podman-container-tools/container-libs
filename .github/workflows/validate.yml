@@ -7,14 +7,16 @@ permissions:
   contents: read
 
 env:
-  LINT_VERSION: v2.12.2
+  LINT_VERSION: v2.16.0
 
 jobs:
   basic:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: install deps
       # Version of codespell bundled with Ubuntu is way old, so use pip.
       run: pip install --break-system-packages codespell==v2.4.1
@@ -24,7 +26,12 @@ jobs:
       run: make check-ci-yaml
 
   lint:
-    runs-on: ubuntu-24.04
+    name: "lint (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, macos-26]
     timeout-minutes: 10
     defaults:
       run:
@@ -32,44 +39,54 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        persist-credentials: false
         fetch-depth: 2
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: 1.26.x
+        go-version: 1.27.x
         # By default the go cache will only use go.sum in the root which we don't have,
         # make it use for all checksum files.
         # https://github.com/actions/setup-go?tab=readme-ov-file#caching-dependency-files-and-build-outputs
         cache-dependency-path: "**/go.sum"
-    - name: install deps
+    - name: install deps (linux)
+      if: runner.os == 'Linux'
       run: |
         sudo apt-get -qq update
         sudo apt-get -qq install libseccomp-dev libgpgme-dev libbtrfs-dev libsubid-dev
+    - name: install deps (macos)
+      if: runner.os == 'macOS'
+      # cgo dependency needed
+      run: brew install gpgme
     - name: lint-common
       uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
         version: "${{ env.LINT_VERSION }}"
-        args: --verbose
+        # Build tags live here (and in module Makefiles), not in the shared config,
+        # so image keeps GPGME coverage and storage keeps its AUTOTAGS.
+        args: --verbose --config ../.golangci.yml --build-tags "apparmor,seccomp,selinux,systemd,exclude_graphdriver_btrfs,containers_image_openpgp"
         working-directory: ./common
     - name: lint-image
       uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
         version: "${{ env.LINT_VERSION }}"
-        args: --verbose
+        # Empty build-tags matches image's historical lint (GPGME, not openpgp-only).
+        args: --verbose --config ../.golangci.yml --build-tags ""
         working-directory: ./image
     - name: lint-storage
       uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
         version: "${{ env.LINT_VERSION }}"
-        args: --verbose
+        args: --verbose --config ../.golangci.yml --build-tags "libsubid"
         working-directory: ./storage
 
     - name: validate seccomp
+      if: runner.os == 'Linux'
       run: ./tools/validate_seccomp.sh ./pkg/seccomp
 
   git-validate:
     # only run this on PRs
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       # Base commit sha that we use the lint the commit from
@@ -77,27 +94,30 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        persist-credentials: false
         # By default github actions creates a merge commit which fails the validation,
         # we only must validate the actual commits of the author.
         ref: ${{ github.event.pull_request.head.sha }}
         # Fetch all commits, a sparse checkout with only the commits count in the PR will not result in the right range.
         fetch-depth: 0
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: 1.26.x
+        go-version: 1.27.x
         # See comment on lint task
         cache-dependency-path: "**/go.sum"
     - name: run git-validation
       run: make .install.gitvalidation && make git-validation
 
   go-vendor:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        go-version: 1.26.x
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: 1.27.x
         # See comment on lint task
         cache-dependency-path: "**/go.sum"
     - name: vendor

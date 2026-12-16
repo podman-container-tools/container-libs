@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/klauspost/compress/huff0"
+	"github.com/klauspost/compress/zstd/internal/xxhash"
 )
 
 type dict struct {
@@ -17,6 +18,7 @@ type dict struct {
 
 	litEnc              *huff0.Scratch
 	llDec, ofDec, mlDec sequenceDec
+	llEnc, ofEnc, mlEnc *fseEncoder
 	offsets             [3]int
 	content             []byte
 }
@@ -99,16 +101,11 @@ func loadDict(b []byte) (*dict, error) {
 		off: 0,
 	}
 	readDec := func(i tableIndex, dec *fseDecoder) error {
-		if err := dec.readNCount(&br, uint16(maxTableSymbol[i])); err != nil {
+		if err := dec.readNCount(&br, i); err != nil {
 			return err
 		}
 		if br.overread() {
 			return io.ErrUnexpectedEOF
-		}
-		err = dec.transform(symbolTableX[i])
-		if err != nil {
-			println("Transform table error:", err)
-			return err
 		}
 		if debugDecoder || debugEncoder {
 			println("Read table ok", "symbolLen:", dec.symbolLen)
@@ -145,6 +142,9 @@ func loadDict(b []byte) (*dict, error) {
 	if d.offsets[0] > len(d.content) || d.offsets[1] > len(d.content) || d.offsets[2] > len(d.content) {
 		return nil, fmt.Errorf("initial offset bigger than dictionary content size %d, offsets: %v", len(d.content), d.offsets)
 	}
+	d.llEnc = newDictSeqEncoder(d.llDec.fse, tableLiteralLengths)
+	d.ofEnc = newDictSeqEncoder(d.ofDec.fse, tableOffsets)
+	d.mlEnc = newDictSeqEncoder(d.mlDec.fse, tableMatchLengths)
 
 	return &d, nil
 }
@@ -163,10 +163,12 @@ func InspectDictionary(b []byte) (interface {
 }
 
 type BuildDictOptions struct {
-	// Dictionary ID.
+	// Dictionary ID. If 0, one is derived from the dictionary,
+	// outside the ranges the format reserves.
 	ID uint32
 
 	// Content to use to create dictionary tables.
+	// Only the first 128 KiB of each entry is used.
 	Contents [][]byte
 
 	// History to use for all blocks.
@@ -219,6 +221,9 @@ func BuildDict(o BuildDictOptions) ([]byte, error) {
 	if len(contents) == 0 {
 		return nil, errors.New("no content provided")
 	}
+	if o.Level < speedNotSet || o.Level >= speedLast {
+		return nil, fmt.Errorf("unknown encoder level %d", o.Level)
+	}
 	d := dict{
 		id:      o.ID,
 		litEnc:  nil,
@@ -269,6 +274,8 @@ func BuildDict(o BuildDictOptions) ([]byte, error) {
 		if len(b) < 8 {
 			continue
 		}
+		// Encode takes a single block. Like zstd's trainer, use the start of larger samples.
+		b = b[:min(len(b), maxCompressedBlockSize)]
 		nUsed++
 		enc.Reset(&d, true)
 		enc.Encode(&block, b)
@@ -282,60 +289,94 @@ func BuildDict(o BuildDictOptions) ([]byte, error) {
 		addHist(&ll, block.coders.llEnc.Histogram())
 		addHist(&ml, block.coders.mlEnc.Histogram())
 		addHist(&of, block.coders.ofEnc.Histogram())
+		// Repeat codes reference the training Offsets, then earlier sequences.
+		rep := [3]uint32{uint32(o.Offsets[0]), uint32(o.Offsets[1]), uint32(o.Offsets[2])}
 		for i, seq := range block.sequences {
 			if i > 3 {
 				break
 			}
-			offset := seq.offset
-			if offset == 0 {
-				continue
-			}
-			if int(offset) >= len(o.History) {
-				continue
-			}
-			if offset > 3 {
-				newOffsets[offset-3]++
-			} else {
-				newOffsets[uint32(o.Offsets[offset-1])]++
+			rep = ultraNewRep(rep, seq.offset, seq.litLen == 0)
+			// Skip unset (zero) entries so they are not ranked as real offsets.
+			if off := rep[0]; off > 0 && off < uint32(len(o.History)) {
+				newOffsets[off]++
 			}
 		}
 	}
 	// Find most used offsets.
 	var sortedOffsets []uint32
 	for k := range newOffsets {
+		if k == 0 {
+			continue
+		}
 		sortedOffsets = append(sortedOffsets, k)
 	}
 	sort.Slice(sortedOffsets, func(i, j int) bool {
 		a, b := sortedOffsets[i], sortedOffsets[j]
-		if a == b {
+		ca, cb := newOffsets[a], newOffsets[b]
+		if ca == cb {
 			// Prefer the longer offset
-			return sortedOffsets[i] > sortedOffsets[j]
+			return a > b
 		}
-		return newOffsets[sortedOffsets[i]] > newOffsets[sortedOffsets[j]]
+		return ca > cb
 	})
-	if len(sortedOffsets) > 3 {
-		if debug {
-			print("Offsets:")
-			for i, v := range sortedOffsets {
-				if i > 20 {
-					break
-				}
-				printf("[%d: %d],", v, newOffsets[v])
+	if debug {
+		print("Offsets:")
+		for i, v := range sortedOffsets {
+			if i > 20 {
+				break
 			}
-			println("")
+			printf("[%d: %d],", v, newOffsets[v])
 		}
-
-		sortedOffsets = sortedOffsets[:3]
+		println("")
 	}
-	for i, v := range sortedOffsets {
-		o.Offsets[i] = int(v)
+	// Dictionary recent-offsets must be three positive values within the
+	// history. Ranked matches may be fewer (or empty when only unset
+	// repeat codes were seen), so fill remaining slots with defaults.
+	used := make(map[int]bool, 3)
+	var finalOffsets [3]int
+	nOff := 0
+	for _, v := range sortedOffsets {
+		iv := int(v)
+		if iv <= 0 || iv > len(hist) || used[iv] {
+			continue
+		}
+		finalOffsets[nOff] = iv
+		used[iv] = true
+		nOff++
+		if nOff == 3 {
+			break
+		}
 	}
+	for _, def := range []int{1, 4, 8} {
+		if nOff == 3 {
+			break
+		}
+		if def <= len(hist) && !used[def] {
+			finalOffsets[nOff] = def
+			used[def] = true
+			nOff++
+		}
+	}
+	for def := 1; nOff < 3 && def <= len(hist); def++ {
+		if !used[def] {
+			finalOffsets[nOff] = def
+			used[def] = true
+			nOff++
+		}
+	}
+	if nOff < 3 {
+		return nil, fmt.Errorf("could not determine 3 valid dictionary offsets (history size %d)", len(hist))
+	}
+	o.Offsets = finalOffsets
 	if debug {
 		println("New repeat offsets", o.Offsets)
 	}
 
 	if nUsed == 0 || seqs == 0 {
 		return nil, fmt.Errorf("%d blocks, %d sequences found", nUsed, seqs)
+	}
+	if litTotal == 0 {
+		return nil, errors.New("0 literals found")
 	}
 	if debug {
 		println("Sequences:", seqs, "Blocks:", nUsed, "Literals:", litTotal)
@@ -517,11 +558,16 @@ func BuildDict(o BuildDictOptions) ([]byte, error) {
 	out.Write(binary.LittleEndian.AppendUint32(nil, uint32(o.Offsets[1])))
 	out.Write(binary.LittleEndian.AppendUint32(nil, uint32(o.Offsets[2])))
 	out.Write(hist)
+	if o.ID == 0 {
+		// As the reference does from the content, but hashing the tables
+		// too, so dictionaries built at other levels get other IDs.
+		b := out.Bytes()
+		binary.LittleEndian.PutUint32(b[4:8], uint32(xxhash.Sum64(b[8:])%((1<<31)-32768))+32768)
+	}
+	if _, err := loadDict(out.Bytes()); err != nil {
+		return nil, fmt.Errorf("built dictionary failed validation: %w", err)
+	}
 	if debug {
-		_, err := loadDict(out.Bytes())
-		if err != nil {
-			panic(err)
-		}
 		i, err := InspectDictionary(out.Bytes())
 		if err != nil {
 			panic(err)

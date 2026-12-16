@@ -17,11 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func checkCliVersion(version string) error {
+func checkCliVersion(version string) error { //nolint:unparam // checkCliVersion - version always receives "1.3.0"
 	return exec.Command("sq", "--cli-version", version, "version").Run()
 }
 
-func generateKey(t *testing.T, dir string, email, passphrase string) (string, error) {
+func generateKey(t *testing.T, dir string, email, passphrase string) (string, error) { //nolint:unparam // generateKey - email always receives "foo@example.org"
 	args := []string{"--home", dir, "key", "generate", "--userid", fmt.Sprintf("<%s>", email), "--own-key"}
 	if passphrase != "" {
 		pwFile := filepath.Join(t.TempDir(), "passphrase")

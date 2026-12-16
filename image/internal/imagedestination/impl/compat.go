@@ -6,6 +6,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/blobinfocache"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/types"
@@ -46,6 +47,7 @@ func (c *Compat) PutBlob(ctx context.Context, stream io.Reader, inputInfo types.
 	res, err := c.dest.PutBlobWithOptions(ctx, stream, inputInfo, private.PutBlobOptions{
 		Cache:    blobinfocache.FromBlobInfoCache(cache),
 		IsConfig: isConfig,
+		Digests:  digests.CanonicalDefault(),
 	})
 	if err != nil {
 		return types.BlobInfo{}, err
@@ -93,7 +95,7 @@ func (c *Compat) TryReusingBlob(ctx context.Context, info types.BlobInfo, cache 
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
 // MUST be called after PutManifest (signatures may reference manifest contents).
 func (c *Compat) PutSignatures(ctx context.Context, signatures [][]byte, instanceDigest *digest.Digest) error {
-	withFormat := []signature.Signature{}
+	withFormat := make([]signature.Signature, 0, len(signatures))
 	for _, sig := range signatures {
 		withFormat = append(withFormat, signature.SimpleSigningFromBlob(sig))
 	}

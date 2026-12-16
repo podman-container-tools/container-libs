@@ -25,6 +25,7 @@ import (
 	"github.com/vbatts/tar-split/tar/asm"
 	"github.com/vbatts/tar-split/tar/storage"
 	drivers "go.podman.io/storage/drivers"
+	internalDriver "go.podman.io/storage/internal/driver"
 	"go.podman.io/storage/internal/tempdir"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
@@ -293,6 +294,25 @@ type roLayerStore interface {
 	// DiffSize produces an estimate of the length of the tarstream which would be
 	// produced by Diff.
 	DiffSize(from, to string) (int64, error)
+
+	// layerFilesWithoutMounting opens access to the files of a layer, so that
+	// their content can be referenced in a stream instead of copied into
+	// it.  The caller is responsible for closing the result.
+	//
+	// This is only supported by some drivers; see
+	// internal/driver.SplitDirFDStreamDriver.
+	layerFilesWithoutMounting(id string) (internalDriver.LayerFiles, error)
+
+	// tarSplitWithoutMounting opens the tar-split metadata of a layer,
+	// which together with the content of its files reproduces its original
+	// uncompressed blob.  It never mounts the layer, so a read lock is
+	// enough.  The caller is responsible for closing the result.
+	//
+	// The caller streams the layer to a consumer that references file
+	// content where it is stored, with reflinks where it can, so it has no
+	// use for a mount anyway: content read through one could only be
+	// copied.  The content comes from layerFilesWithoutMounting instead.
+	tarSplitWithoutMounting(id string) (io.ReadCloser, error)
 
 	// Size produces a cached value for the uncompressed size of the layer,
 	// if one is known, or -1 if it is not known.  If the layer can not be
@@ -2434,7 +2454,7 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 				diff, err := archive.DecompressStream(blob)
 				if err != nil {
 					if err2 := blob.Close(); err2 != nil {
-						err = fmt.Errorf("failed to close blob file: %v: %w", err2, err)
+						err = fmt.Errorf("failed to close blob file: %v: %w", err2, err) //nolint:errorlint // keep both errors on one line
 					}
 					aLayer.Release()
 					return nil, err
@@ -2442,7 +2462,7 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 				rc, err := maybeCompressReadCloser(diff)
 				if err != nil {
 					if err2 := closeAll(blob.Close, diff.Close); err2 != nil {
-						err = fmt.Errorf("failed to cleanup: %v: %w", err2, err)
+						err = fmt.Errorf("failed to cleanup: %v: %w", err2, err) //nolint:errorlint // keep both errors on one line
 					}
 					aLayer.Release()
 					return nil, err
@@ -2513,6 +2533,57 @@ func (r *layerStore) Diff(from, to string, options *DiffOptions) (io.ReadCloser,
 		return nil
 	})
 	return maybeCompressReadCloser(rc)
+}
+
+// tarSplitWithoutMounting implements roLayerStore.
+//
+// Diff needs the primary layer store locked for writing because some of the
+// paths it can take mount the layer; see drivers/overlay.Driver.getMergedDir.
+// This takes none of them: it only uses the tar-split metadata.  A read lock
+// is therefore enough.
+//
+// Requires startReading or startWriting.
+func (r *layerStore) tarSplitWithoutMounting(id string) (io.ReadCloser, error) {
+	layer, ok := r.lookup(id)
+	if !ok {
+		return nil, ErrLayerUnknown
+	}
+	tsfile, err := os.Open(r.tspath(layer.ID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// Regenerating the archive would need a mount, and would not
+			// reproduce the original blob byte for byte anyway.
+			return nil, fmt.Errorf("layer %s has no tar-split metadata: %w", layer.ID, drivers.ErrNotSupported)
+		}
+		return nil, err
+	}
+	decompressor, err := pgzip.NewReader(tsfile)
+	if err != nil {
+		if closeErr := tsfile.Close(); closeErr != nil {
+			logrus.Debugf("closing tar-split metadata of layer %s: %v", layer.ID, closeErr)
+		}
+		return nil, err
+	}
+	return ioutils.NewReadCloserWrapper(decompressor, func() error {
+		return errors.Join(decompressor.Close(), tsfile.Close())
+	}), nil
+}
+
+// layerFilesWithoutMounting implements roLayerStore.
+//
+// Requires startReading or startWriting.
+func (r *layerStore) layerFilesWithoutMounting(id string) (internalDriver.LayerFiles, error) {
+	layer, ok := r.lookup(id)
+	if !ok {
+		return nil, ErrLayerUnknown
+	}
+	driver, ok := r.driver.(internalDriver.SplitDirFDStreamDriver)
+	if !ok {
+		return nil, fmt.Errorf("driver %s does not support splitdirfdstream operations: %w", r.driver.String(), drivers.ErrNotSupported)
+	}
+	return driver.LayerFiles(layer.ID, func(key string) (io.ReadCloser, error) {
+		return r.BigData(layer.ID, key)
+	})
 }
 
 // Requires startReading or startWriting.
@@ -2707,7 +2778,7 @@ func applyDiff(layerOptions *LayerOptions, diff io.Reader, tarSplitFile *os.File
 		}
 		defer idLogger.Close() // This must happen before uidLog and gidLog is consumed.
 		uncompressedCounter = ioutils.NewWriteCounter(idLogger)
-		uncompressedWriter := (io.Writer)(uncompressedCounter)
+		uncompressedWriter := io.Writer(uncompressedCounter)
 		if uncompressedDigester != nil {
 			uncompressedWriter = io.MultiWriter(uncompressedWriter, uncompressedDigester.Hash())
 		}
@@ -3002,7 +3073,7 @@ func closeAll(closes ...func() error) (rErr error) {
 				rErr = fmt.Errorf("close error: %w", err)
 				continue
 			}
-			rErr = fmt.Errorf("%v: %w", err, rErr)
+			rErr = fmt.Errorf("%v: %w", err, rErr) //nolint:errorlint // keep both errors on one line
 		}
 	}
 	return rErr

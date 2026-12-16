@@ -54,11 +54,7 @@ var errIgnoreIfExistsAndReplace = errors.New("ignoreIfExists and replace cannot 
 // secretsFile is the name of the file that the secrets database will be stored in.
 var secretsFile = "secrets.json"
 
-// SecretsManager holds information on handling secrets
-//
-// revive does not like the name because the package is already called secrets
-//
-//nolint:revive
+// SecretsManager holds information on handling secrets.
 type SecretsManager struct {
 	// secretsPath is the path to the db file where secrets are stored
 	secretsDBPath string
@@ -92,10 +88,6 @@ type Secret struct {
 // The driver stores the actual bytes of secret data, as opposed to
 // the secret metadata.
 // Currently only the unencrypted filedriver is implemented.
-//
-// revive does not like the name because the package is already called secrets
-//
-//nolint:revive
 type SecretsDriver interface {
 	// List lists all secret ids in the secrets data store
 	List() ([]string, error)
@@ -199,6 +191,23 @@ func (s *SecretsManager) Store(name string, data []byte, driverType string, opti
 		if options.IgnoreIfExists {
 			return secr.ID, nil
 		}
+
+		if options.Replace {
+			// We must call Delete using whatever driver the secret was created with,
+			// which is not necessarily driver where the new value will go
+			prevDriver, err := getDriver(secr.Driver, secr.DriverOptions)
+			if err != nil {
+				return "", err
+			}
+			err = prevDriver.Delete(secr.ID)
+			if err != nil && !errors.Is(err, define.ErrNoSuchSecret) {
+				return "", fmt.Errorf("deleting driver secret %s: %w", secr.ID, err)
+			}
+			if err := s.delete(secr.ID); err != nil && !errors.Is(err, define.ErrNoSuchSecret) {
+				return "", fmt.Errorf("deleting secret %s: %w", secr.ID, err)
+			}
+		}
+
 		secr.UpdatedAt = time.Now()
 	} else {
 		secr = new(Secret)
@@ -225,19 +234,6 @@ func (s *SecretsManager) Store(name string, data []byte, driverType string, opti
 	driver, err := getDriver(driverType, options.DriverOpts)
 	if err != nil {
 		return "", err
-	}
-
-	if options.Replace {
-		err := driver.Delete(secr.ID)
-		if err != nil {
-			if !errors.Is(err, define.ErrNoSuchSecret) {
-				return "", fmt.Errorf("deleting driver secret %s: %w", secr.ID, err)
-			}
-		} else {
-			if err := s.delete(secr.ID); err != nil && !errors.Is(err, define.ErrNoSuchSecret) {
-				return "", fmt.Errorf("deleting secret %s: %w", secr.ID, err)
-			}
-		}
 	}
 
 	secr.ID, err = s.newID()
