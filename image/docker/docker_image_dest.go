@@ -35,7 +35,6 @@ import (
 	"go.podman.io/image/v5/internal/uploadreader"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/blobinfocache/none"
-	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
 	"go.podman.io/image/v5/types"
 )
 
@@ -411,13 +410,6 @@ func (d *dockerImageDestination) tryReusingExactBlob(ctx context.Context, info t
 	return false, private.ReusedBlob{}, nil
 }
 
-func optionalCompressionName(algo *compressiontypes.Algorithm) string {
-	if algo != nil {
-		return algo.Name()
-	}
-	return "nil"
-}
-
 // TryReusingBlobWithOptions checks whether the transport already contains, or can efficiently reuse, a blob, and if so, applies it to the current destination
 // (e.g. if the blob is a filesystem layer, this signifies that the changes it describes need to be applied again when composing a filesystem tree).
 // info.Digest must not be empty.
@@ -429,7 +421,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	}
 
 	originalCandidateKnownToBeMissing := false
-	if impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
+	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options); matchFailureReason == "" {
 		// First, check whether the blob happens to already exist at the destination.
 		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, info, options.Cache)
 		if err != nil {
@@ -440,8 +432,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		}
 		originalCandidateKnownToBeMissing = true
 	} else {
-		logrus.Debugf("Ignoring exact blob match, compression %s does not match required %s or MIME types %#v",
-			optionalCompressionName(options.OriginalCompression), optionalCompressionName(options.RequiredCompression), options.PossibleManifestFormats)
+		logrus.Debugf("Ignoring exact blob match: %s", matchFailureReason)
 		// We can get here with a blob detected to be zstd when the user wants a zstd:chunked.
 		// In that case we keep originalCandiateKnownToBeMissing = false, so that if we find
 		// a BIC entry for this blob, we do use that entry and return a zstd:chunked entry
