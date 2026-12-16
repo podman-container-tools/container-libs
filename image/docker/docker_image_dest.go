@@ -419,6 +419,13 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
+	}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
 
 	originalCandidateKnownToBeMissing := false
 	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options); matchFailureReason == "" {

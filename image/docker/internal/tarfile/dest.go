@@ -152,6 +152,13 @@ func (d *Destination) PutBlobWithOptions(ctx context.Context, stream io.Reader, 
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *Destination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
+	}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
 	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}

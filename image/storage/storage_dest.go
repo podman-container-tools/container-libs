@@ -526,6 +526,13 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (s *storageImageDestination) TryReusingBlobWithOptions(ctx context.Context, blobinfo types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
+	}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
 	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
@@ -1006,8 +1013,9 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 		// Use tryReusingBlobAsPending, not the top-level TryReusingBlobWithOptions, to prevent recursion via queueOrCommit.
 		has, _, err := s.tryReusingBlobAsPending(info.digest, size, &private.TryReusingBlobOptions{
-			Cache:         none.NoCache,
-			CanSubstitute: false,
+			Cache:                    none.NoCache,
+			CanSubstitute:            false,
+			CannotChangeDigestReason: "",
 		})
 		if err != nil {
 			return false, fmt.Errorf("checking for a layer based on blob %q: %w", info.digest.String(), err)

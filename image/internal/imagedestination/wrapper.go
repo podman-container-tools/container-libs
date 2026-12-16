@@ -88,9 +88,33 @@ func (w *wrapped) TryReusingBlobWithOptions(ctx context.Context, info types.Blob
 	if options.RequiredCompression != nil {
 		return false, private.ReusedBlob{}, nil
 	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	}); err != nil {
+		// If options.Digests and options.CannotChangeDigestReason conflict, there is no valid digest algorithm.
+		// We could return the error here, but it would be in a context of "trying to reuse a blob",
+		// and users focus the reuse aspect.
+		// Instead, just return "no match", and let the error surface in a later upload attempt.
+		return false, private.ReusedBlob{}, nil
+	}
 	reused, blob, err := w.TryReusingBlob(ctx, info, options.Cache, options.CanSubstitute)
 	if !reused || err != nil {
 		return reused, private.ReusedBlob{}, err
+	}
+	if options.CannotChangeDigestReason != "" && blob.Digest != info.Digest {
+		// This should not happen because CannotChangeDigestReason implies !CanSubstitute.
+		return false, private.ReusedBlob{}, fmt.Errorf("external transport returned a non-matching digest %q for %q",
+			blob.Digest, info.Digest)
+	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blob.Digest,
+		CannotChangeAlgorithmReason: "external transport API does not allow choosing a digest algorithm",
+	}); err != nil {
+		// Return an error, not nil, because the ImageDestination API requires PutBlob/TryReusingBlob to happen in layer order;
+		// TryReusingBlob found a match, but we can’t use the result; _and_ we can’t fall back to PutBlob because that
+		// would be two calls per one layer.
+		return false, private.ReusedBlob{}, err
 	}
 	return true, private.ReusedBlob{
 		Digest:               blob.Digest,
