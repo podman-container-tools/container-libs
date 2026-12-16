@@ -209,14 +209,7 @@ func (d *ociImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
-	if _, err := options.Digests.Choose(digests.Situation{
-		Preexisting:                 info.Digest,
-		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
-		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
-	}); err != nil {
-		return false, private.ReusedBlob{}, err
-	}
-	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) != "" {
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	blobPath, err := destBlobPath(d.ref, info.Digest, d.sharedBlobDir)

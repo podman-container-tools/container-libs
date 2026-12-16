@@ -533,7 +533,7 @@ func (s *storageImageDestination) TryReusingBlobWithOptions(ctx context.Context,
 	}); err != nil {
 		return false, private.ReusedBlob{}, err
 	}
-	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) != "" {
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(blobinfo, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	reused, info, err := s.tryReusingBlobAsPending(blobinfo.Digest, blobinfo.Size, &options)

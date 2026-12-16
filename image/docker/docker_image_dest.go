@@ -428,7 +428,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	}
 
 	originalCandidateKnownToBeMissing := false
-	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options); matchFailureReason == "" {
+	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options); matchFailureReason == "" {
 		// First, check whether the blob happens to already exist at the destination.
 		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, info, options.Cache)
 		if err != nil {

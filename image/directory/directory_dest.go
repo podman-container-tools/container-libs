@@ -207,14 +207,7 @@ func (d *dirImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, fmt.Errorf("Can not check for a blob with unknown digest")
 	}
-	if _, err := options.Digests.Choose(digests.Situation{
-		Preexisting:                 info.Digest,
-		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
-		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
-	}); err != nil {
-		return false, private.ReusedBlob{}, err
-	}
-	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) != "" {
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	blobPath, err := d.ref.layerPath(info.Digest)
