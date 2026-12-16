@@ -1,8 +1,10 @@
 docker:
     example.com:
         lookaside: https://lookaside.example.com
+        sha256-only: false
     registry.test.example.com:
         lookaside: http://registry.test.example.com/lookaside
+        sha256-only: true
     registry.test.example.com:8888:
         lookaside: http://registry.test.example.com:8889/lookaside
         lookaside-staging: https://registry.test.example.com:8889/lookaside/specialAPIserverWhichDoesNotExist

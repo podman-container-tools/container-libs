@@ -40,6 +40,7 @@ type registryNamespace struct {
 	SigStore               string `yaml:"sigstore"`          // For compatibility, deprecated in favor of Lookaside.
 	SigStoreStaging        string `yaml:"sigstore-staging"`  // For compatibility, deprecated in favor of LookasideStaging.
 	UseSigstoreAttachments *bool  `yaml:"use-sigstore-attachments,omitempty"`
+	SHA256Only             *bool  `yaml:"sha256-only,omitempty"`
 }
 
 // lookasideStorageBase is an "opaque" type representing a lookaside Docker signature storage.
@@ -208,6 +209,24 @@ func (config *registryConfiguration) useSigstoreAttachments(ref dockerReference)
 	if found, ret := findConfigSetting(config, ref, "Sigstore attachments", func(ns registryNamespace) (bool, bool) {
 		if ns.UseSigstoreAttachments != nil {
 			return true, *ns.UseSigstoreAttachments
+		}
+		return false, false
+	}); found {
+		return ret
+	}
+	return false
+}
+
+// config.sha256Only returns whether we should only write to the registry using SHA-256 digests
+// for ref.
+//
+// This is necessary because on blob upload, we can’t reliably detect a registry which silently
+// ignores the digest-algorithm query parameter; without this, users would need to manually
+// request a conversion to SHA-256 for every push of a non-SHA-256 image.
+func (config *registryConfiguration) sha256Only(ref dockerReference) bool {
+	if found, ret := findConfigSetting(config, ref, "SHA-256 only", func(ns registryNamespace) (bool, bool) {
+		if ns.SHA256Only != nil {
+			return true, *ns.SHA256Only
 		}
 		return false, false
 	}); found {

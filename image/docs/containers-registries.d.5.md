@@ -100,6 +100,17 @@ described above.  The configuration section is a YAML mapping, with the followin
 - `use-sigstore-attachments` specifies whether sigstore image attachments (signatures, attestations and the like) are going to be read/written along with the image.
    If disabled, the images are treated as if no attachments exist; attempts to write attachments fail.
 
+- `sha256-only` specifies that the registry only supports SHA-256 digests.
+
+   If set, writes to the registry will only use SHA-256 unless the operation can
+   reliably detect registry support.
+   That restriction may trigger digest conversions;
+   if that is otherwise incompatible with the requested operation, the operation fails.
+
+   If disabled or unset, writes may use other digest algorithms;
+   if the registry does not support them and does not cleanly report that to clients,
+   the operation may fail without an automatic digest conversion.
+
 ## Examples
 
 ### Using Containers from Various Origins

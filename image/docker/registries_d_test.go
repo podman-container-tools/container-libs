@@ -310,8 +310,8 @@ func TestLoadRegistryConfigurationFromRegistriesDirPath(t *testing.T) {
 	assert.Equal(t, &registryConfiguration{
 		DefaultDocker: &registryNamespace{Lookaside: "file:///mnt/companywide/signatures/for/other/repositories"},
 		Docker: map[string]registryNamespace{
-			"example.com":                    {Lookaside: "https://lookaside.example.com"},
-			"registry.test.example.com":      {Lookaside: "http://registry.test.example.com/lookaside"},
+			"example.com":                    {Lookaside: "https://lookaside.example.com", SHA256Only: new(false)},
+			"registry.test.example.com":      {Lookaside: "http://registry.test.example.com/lookaside", SHA256Only: new(true)},
 			"registry.test.example.com:8888": {Lookaside: "http://registry.test.example.com:8889/lookaside", LookasideStaging: "https://registry.test.example.com:8889/lookaside/specialAPIserverWhichDoesNotExist"},
 			"localhost":                      {Lookaside: "file:///home/mitr/mydevelopment1"},
 			"localhost:8080":                 {Lookaside: "file:///home/mitr/mydevelopment2"},
@@ -375,6 +375,67 @@ func TestRegistryConfigurationSignatureTopLevel(t *testing.T) {
 	assert.Equal(t, "", res)
 	res = config.signatureTopLevel(dr, true)
 	assert.Equal(t, "", res)
+}
+
+func TestRegistryConfigurationSHA256Only(t *testing.T) {
+	// There are only 2 boolean values, so we can’t just check for a match
+	// when there are many stanzas in the configuration in order to check that
+	// we are using the right one; so, given an otherwise-static configuration,
+	// write both values into that scope, and check that we always return a matching value.
+	newConfig := func() registryConfiguration {
+		config := registryConfiguration{
+			DefaultDocker: &registryNamespace{SHA256Only: new(true)},
+			Docker:        map[string]registryNamespace{},
+		}
+		for _, ns := range []string{
+			"localhost",
+			"localhost:5000",
+			"example.com",
+			"example.com/ns1",
+			"example.com/ns1/ns2",
+			"example.com/ns1/ns2/repo",
+			"example.com/ns1/ns2/repo:notlatest",
+		} {
+			config.Docker[ns] = registryNamespace{SHA256Only: new(true)}
+		}
+		config.Docker["example.com/ns1/notns2"] = registryNamespace{SHA256Only: nil}
+		return config
+	}
+
+	for _, c := range []struct{ input, expectedScope string }{
+		{"example.com/ns1/ns2/repo:notlatest", "example.com/ns1/ns2/repo:notlatest"},
+		{"example.com/ns1/ns2/repo:unmatched", "example.com/ns1/ns2/repo"},
+		{"example.com/ns1/ns2/notrepo:notlatest", "example.com/ns1/ns2"},
+		{"example.com/ns1/notns2/repo:notlatest", "example.com/ns1"},
+		{"example.com/notns1/ns2/repo:notlatest", "example.com"},
+		{"unknown.example.com/busybox", ""},
+		{"localhost:5000/busybox", "localhost:5000"},
+		{"localhost/busybox", "localhost"},
+		{"localhost:9999/busybox", ""},
+	} {
+		dr := dockerRefFromString(t, "//"+c.input)
+		for _, boolValue := range []bool{false, true} {
+			config := newConfig()
+			if c.expectedScope != "" {
+				config.Docker[c.expectedScope] = registryNamespace{SHA256Only: new(boolValue)}
+			} else {
+				config.DefaultDocker = &registryNamespace{SHA256Only: new(boolValue)}
+			}
+			res := config.sha256Only(dr)
+			assert.Equal(t, boolValue, res, c.input)
+		}
+	}
+
+	dr := dockerRefFromString(t, "//thisisnotmatched")
+	for _, boolValue := range []bool{false, true} {
+		config := registryConfiguration{
+			Docker: map[string]registryNamespace{
+				"unmatched": {SHA256Only: new(boolValue)},
+			},
+		}
+		res := config.sha256Only(dr)
+		assert.Equal(t, false, res)
+	}
 }
 
 func TestRegistryNamespaceSignatureTopLevel(t *testing.T) {
