@@ -381,7 +381,7 @@ func TestRegistryNamespaceSignatureTopLevel(t *testing.T) {
 	for _, c := range []struct {
 		ns         registryNamespace
 		forWriting bool
-		expected   string
+		expected   string // or ""
 	}{
 		{registryNamespace{LookasideStaging: "a", Lookaside: "b"}, true, "a"},
 		{registryNamespace{LookasideStaging: "a", Lookaside: "b"}, false, "b"},
@@ -402,8 +402,14 @@ func TestRegistryNamespaceSignatureTopLevel(t *testing.T) {
 		{registryNamespace{Lookaside: "b", SigStore: "d"}, false, "b"},
 		{registryNamespace{SigStore: "d"}, false, "d"},
 	} {
-		res := c.ns.signatureTopLevel(c.forWriting)
-		assert.Equal(t, c.expected, res, fmt.Sprintf("%#v %v", c.ns, c.forWriting))
+		testName := fmt.Sprintf("%#v %v", c.ns, c.forWriting)
+		found, res := c.ns.signatureTopLevel(c.forWriting)
+		if c.expected != "" {
+			require.True(t, found, testName)
+			assert.Equal(t, c.expected, res, testName)
+		} else {
+			assert.False(t, found, testName)
+		}
 	}
 }
 
