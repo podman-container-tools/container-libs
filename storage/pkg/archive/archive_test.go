@@ -1081,6 +1081,43 @@ func TestTarWithOptions(t *testing.T) {
 	}
 }
 
+// https://github.com/podman-container-tools/container-libs/issues/1446
+func TestTarWithOptionsIncludeSymlink(t *testing.T) {
+	origin := t.TempDir()
+	populateDir(t, origin, time.Now(), []sampleData{
+		{Dir, "etc", "", 0o755},
+		{Dir, "usr/local/lib", "", 0o755},
+		{Dir, "usr/local/bin", "", 0o755},
+		{Regular, "etc/real.txt", "real\n", 0o644},
+		{Regular, "usr/local/lib/real.txt", "real\n", 0o644},
+		{Symlink, "etc/same", "real.txt", 0o777},
+		{Symlink, "etc/abs", "/usr/local/lib/real.txt", 0o777},
+		{Symlink, "usr/local/bin/up", "../lib/real.txt", 0o777},
+		{Symlink, "etc-link", "etc", 0o777},
+	})
+
+	for _, include := range []string{"etc/same", "etc/abs", "usr/local/bin/up", "etc-link"} {
+		t.Run(include, func(t *testing.T) {
+			expectedLink, err := os.Readlink(filepath.Join(origin, include))
+			require.NoError(t, err)
+
+			rc, err := TarWithOptions(origin, &TarOptions{IncludeFiles: []string{include}})
+			require.NoError(t, err)
+			defer rc.Close()
+
+			tr := tar.NewReader(rc)
+			hdr, err := tr.Next()
+			require.NoError(t, err)
+			assert.Equal(t, include, hdr.Name)
+			assert.Equal(t, byte(tar.TypeSymlink), hdr.Typeflag, "symlink should be preserved, not followed")
+			assert.Equal(t, expectedLink, hdr.Linkname)
+
+			_, err = tr.Next()
+			assert.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
 func TestTarWithOptionsWildcardNegation(t *testing.T) {
 	if runtime.GOOS == windows {
 		t.Skip("Failing on Windows")
