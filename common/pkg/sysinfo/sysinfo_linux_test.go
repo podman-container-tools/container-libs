@@ -34,19 +34,37 @@ func TestReadProcBool(t *testing.T) {
 	}
 }
 
-func TestCgroupEnabled(t *testing.T) {
-	cgroupDir := t.TempDir()
+func TestApplyCgroupControllers(t *testing.T) {
+	sysInfo := &SysInfo{}
+	applyCgroupControllers(sysInfo, nil, t.TempDir(), t.TempDir(), true)
+	require.Equal(t, &SysInfo{}, sysInfo)
 
-	if cgroupEnabled(cgroupDir, "test") {
-		t.Fatal("cgroupEnabled should be false")
-	}
+	controllersCgroup := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(controllersCgroup, "cpuset.cpus.effective"), []byte("0-3\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(controllersCgroup, "cpuset.mems.effective"), []byte("0\n"), 0o644))
+	ownCgroup := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ownCgroup, "memory.swap.max"), []byte("max\n"), 0o644))
 
-	err := os.WriteFile(path.Join(cgroupDir, "test"), []byte{}, 0o644)
-	require.NoError(t, err)
+	sysInfo = &SysInfo{}
+	applyCgroupControllers(sysInfo, []string{"cpuset", "cpu", "io", "memory", "pids"}, controllersCgroup, ownCgroup, true)
+	require.Equal(t, &SysInfo{
+		cgroupMemInfo: cgroupMemInfo{MemoryLimit: true, SwapLimit: true, MemoryReservation: true},
+		cgroupCPUInfo: cgroupCPUInfo{CPUShares: true, CPUCfsPeriod: true, CPUCfsQuota: true},
+		cgroupBlkioInfo: cgroupBlkioInfo{
+			BlkioWeight: true, BlkioWeightDevice: true,
+			BlkioReadBpsDevice: true, BlkioWriteBpsDevice: true,
+			BlkioReadIOpsDevice: true, BlkioWriteIOpsDevice: true,
+		},
+		cgroupCpusetInfo: cgroupCpusetInfo{Cpuset: true, Cpus: "0-3", Mems: "0"},
+		cgroupPids:       cgroupPids{PidsLimit: true},
+	}, sysInfo)
 
-	if !cgroupEnabled(cgroupDir, "test") {
-		t.Fatal("cgroupEnabled should be true")
-	}
+	// Swap the dirs: memory.swap.max is only read from ownCgroup and the
+	// cpuset files only from controllersCgroup, so neither is found.
+	sysInfo = &SysInfo{}
+	applyCgroupControllers(sysInfo, []string{"cpuset", "memory"}, ownCgroup, controllersCgroup, true)
+	require.False(t, sysInfo.SwapLimit)
+	require.Equal(t, cgroupCpusetInfo{Cpuset: true}, sysInfo.cgroupCpusetInfo)
 }
 
 func TestNew(t *testing.T) {
