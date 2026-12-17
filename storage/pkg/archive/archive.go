@@ -1230,7 +1230,7 @@ func tarWithOptionsTo(dest io.Writer, srcPath string, options *TarOptions) (resu
 			if err := processEntry(walkRoot, fs.FileInfoToDirEntry(fi), nil); err != nil {
 				return err
 			}
-		} else if err := fs.WalkDir(root.FS(), walkRoot, processEntry); err != nil {
+		} else if err := rootCache.WalkDir(walkRoot, processEntry); err != nil {
 			return err
 		}
 	}

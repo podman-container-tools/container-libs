@@ -62,7 +62,7 @@ func collectFileInfo(sourceDir string, idMappings *idtools.IDMappings) (*FileInf
 		return nil, err
 	}
 
-	err = fs.WalkDir(root.FS(), ".", func(fsPath string, d fs.DirEntry, err error) error {
+	err = rootCache.WalkDir(".", func(fsPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
