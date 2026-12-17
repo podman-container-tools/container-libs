@@ -55,6 +55,7 @@ $ restorecon -R -v /NEWSTORAGEPATH
 A common use case for the `imagestore` field is users who need to split filesystems in different partitions. The `imagestore` partition stores images and the `graphroot` partition stores container content created from the images.
 
 Imagestore, if set, must be different from `graphroot`.
+The imagestore path supports environment variable substitutions (ie. `$HOME/containers/storage`).
 
 **runroot**=""
   container storage run dir (default: `/run/containers/storage` or as rootless `$XDG_RUNTIME_DIR/containers`/`/tmp/storage-run-$UID/containers` depending on if $XDG_RUNTIME_DIR is set)
