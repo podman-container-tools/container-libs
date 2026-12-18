@@ -58,11 +58,38 @@ var (
 type authPath struct {
 	path         string
 	legacyFormat bool
+	// automaticallySelectedLinuxPerUID is set when this path is the
+	// automatically selected Linux per-UID auth.json (including under
+	// RootForImplicitAbsolutePaths), as opposed to an explicitly configured
+	// path that happens to use the same location.
+	automaticallySelectedLinuxPerUID bool
 }
 
 // newAuthPathDefault constructs an authPath in non-legacy format.
 func newAuthPathDefault(path string) authPath {
 	return authPath{path: path, legacyFormat: false}
+}
+
+// newLinuxPerUIDAuthPath constructs an authPath for the automatically selected
+// Linux per-UID auth.json location.
+func newLinuxPerUIDAuthPath(path string) authPath {
+	return authPath{path: path, automaticallySelectedLinuxPerUID: true}
+}
+
+// errLinuxPerUIDAuthFilePermission is returned when reading an automatically
+// selected Linux per-UID auth file fails with a permission error. Callers may
+// continue looking in later credential files, but should surface this error if
+// no credentials are found.
+type errLinuxPerUIDAuthFilePermission struct {
+	err error
+}
+
+func (e errLinuxPerUIDAuthFilePermission) Error() string {
+	return e.err.Error()
+}
+
+func (e errLinuxPerUIDAuthFilePermission) Unwrap() error {
+	return e.err
 }
 
 // GetAllCredentials returns the registry credentials for all registries stored
@@ -212,9 +239,17 @@ func getCredentialsWithHomeDir(sys *types.SystemContext, key, homeDir string) (t
 
 	// Anonymous function to query credentials from auth files.
 	getCredentialsFromAuthFiles := func() (types.DockerAuthConfig, string, error) {
+		var postponedPermissionErr error
 		for _, path := range getAuthFilePaths(sys, homeDir) {
 			creds, err := findCredentialsInFile(key, registry, path)
 			if err != nil {
+				var permErr errLinuxPerUIDAuthFilePermission
+				if errors.As(err, &permErr) {
+					if postponedPermissionErr == nil {
+						postponedPermissionErr = err
+					}
+					continue
+				}
 				return types.DockerAuthConfig{}, "", err
 			}
 
@@ -222,7 +257,7 @@ func getCredentialsWithHomeDir(sys *types.SystemContext, key, homeDir string) (t
 				return creds, path.path, nil
 			}
 		}
-		return types.DockerAuthConfig{}, "", nil
+		return types.DockerAuthConfig{}, "", postponedPermissionErr
 	}
 
 	helpers, err := sysregistriesv2.CredentialHelpers(sys)
@@ -565,7 +600,7 @@ func getPathToAuthWithOS(sys *types.SystemContext, goOS string) (authPath, bool,
 		}
 		// Note: RootForImplicitAbsolutePaths should not affect paths starting with $HOME
 		if sys.RootForImplicitAbsolutePaths != "" && goOS == "linux" {
-			return newAuthPathDefault(filepath.Join(sys.RootForImplicitAbsolutePaths, fmt.Sprintf(defaultPerUIDPathFormat, os.Getuid()))), false, nil
+			return newLinuxPerUIDAuthPath(filepath.Join(sys.RootForImplicitAbsolutePaths, fmt.Sprintf(defaultPerUIDPathFormat, os.Getuid()))), false, nil
 		}
 	}
 	if goOS != "linux" {
@@ -585,8 +620,12 @@ func getPathToAuthWithOS(sys *types.SystemContext, goOS string) (authPath, bool,
 		} // else ignore err and let the caller fail accessing xdgRuntimeDirPath.
 		return newAuthPathDefault(filepath.Join(runtimeDir, xdgRuntimeDirPath)), false, nil
 	}
-	return newAuthPathDefault(fmt.Sprintf(defaultPerUIDPathFormat, os.Getuid())), false, nil
+	return newLinuxPerUIDAuthPath(fmt.Sprintf(defaultPerUIDPathFormat, os.Getuid())), false, nil
 }
+
+// authFileReader reads auth file contents. Tests may override it to simulate
+// permission errors (e.g. when running as root where chmod 0000 is ineffective).
+var authFileReader = os.ReadFile
 
 // parse unmarshals the credentials stored in the auth.json file and returns it
 // or returns an empty dockerConfigFile data structure if auth.json does not exist
@@ -594,7 +633,7 @@ func getPathToAuthWithOS(sys *types.SystemContext, goOS string) (authPath, bool,
 func (path authPath) parse() (dockerConfigFile, error) {
 	var fileContents dockerConfigFile
 
-	raw, err := os.ReadFile(path.path)
+	raw, err := authFileReader(path.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			fileContents.AuthConfigs = map[string]dockerAuthConfig{}
@@ -801,7 +840,13 @@ func deleteCredsFromCredHelper(credHelper, registry string) error {
 func findCredentialsInFile(key, registry string, path authPath) (types.DockerAuthConfig, error) {
 	fileContents, err := path.parse()
 	if err != nil {
-		return types.DockerAuthConfig{}, fmt.Errorf("reading JSON file %q: %w", path.path, err)
+		// Check for a file-read permission error here, before credential-helper
+		// calls can also produce permission errors that must not be skipped.
+		wrapped := fmt.Errorf("reading JSON file %q: %w", path.path, err)
+		if path.automaticallySelectedLinuxPerUID && errors.Is(err, fs.ErrPermission) {
+			return types.DockerAuthConfig{}, errLinuxPerUIDAuthFilePermission{err: wrapped}
+		}
+		return types.DockerAuthConfig{}, wrapped
 	}
 
 	// First try cred helpers. They should always be normalized.
