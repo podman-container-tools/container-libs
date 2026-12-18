@@ -29,6 +29,8 @@ func (r *Runtime) doLoadReference(ctx context.Context, ref types.ImageReference,
 	switch transportName {
 	case dockerArchiveTransport.Transport.Name():
 		images, err = r.loadMultiImageDockerArchive(ctx, ref, &options.CopyOptions)
+	case ociArchiveTransport.Transport.Name():
+		images, err = r.loadMultiImageOCIArchive(ctx, ref, &options.CopyOptions)
 	default:
 		_, images, err = r.copyFromDefault(ctx, ref, &options.CopyOptions)
 	}
@@ -178,6 +180,56 @@ func (r *Runtime) loadMultiImageDockerArchive(ctx context.Context, ref types.Ima
 			}
 			copiedImages = append(copiedImages, names...)
 		}
+	}
+
+	return copiedImages, nil
+}
+
+// loadMultiImageOCIArchive loads the OCI archive specified by ref. If ref
+// selects a single image (via :tag or :@N) or the archive contains a single
+// image, only that image is loaded; otherwise all images in the archive are
+// loaded.
+func (r *Runtime) loadMultiImageOCIArchive(ctx context.Context, ref types.ImageReference, options *CopyOptions) ([]string, error) {
+	sys := r.systemContextCopy()
+	reader, readerRef, err := ociArchiveTransport.NewReaderForReference(ctx, sys, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			logrus.Errorf("Closing reader of OCI archive: %v", err)
+		}
+	}()
+
+	// Resolve a single manifest first (handles :tag, :@N, and single-image archives).
+	md, err := ociArchiveTransport.LoadManifestDescriptorWithContext(sys, readerRef)
+	if err == nil {
+		_, name, err := r.copyFromOCIArchiveReaderReferenceAndManifestDescriptor(ctx, readerRef, md, options)
+		if err != nil {
+			return nil, err
+		}
+		return []string{name}, nil
+	}
+
+	if !errors.Is(err, ociTransport.ErrMoreThanOneImage) {
+		return nil, err
+	}
+
+	entries, err := reader.List()
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("no images found in OCI archive")
+	}
+
+	copiedImages := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		_, name, err := r.copyFromOCIArchiveReaderReferenceAndManifestDescriptor(ctx, entry.Reference, entry.ManifestDescriptor, options)
+		if err != nil {
+			return nil, err
+		}
+		copiedImages = append(copiedImages, name)
 	}
 
 	return copiedImages, nil

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,9 +33,9 @@ type SaveOptions struct {
 // Save saves one or more images indicated by `names` in the specified `format`
 // to `path`.  Supported formats are oci-archive, docker-archive, oci-dir and
 // docker-dir.  The latter two adhere to the dir transport in the corresponding
-// oci or docker v2s2 format.  Please note that only docker-archive supports
-// saving more than one images.  Other formats will yield an error attempting
-// to save more than one.
+// oci or docker v2s2 format.  Please note that only docker-archive and
+// oci-archive support saving more than one image.  Other formats will yield an
+// error attempting to save more than one.
 func (r *Runtime) Save(ctx context.Context, names []string, format, path string, options *SaveOptions) error {
 	logrus.Debugf("Saving one more images (%s) to %q", names, path)
 
@@ -49,8 +50,8 @@ func (r *Runtime) Save(ctx context.Context, names []string, format, path string,
 	case 1:
 		// All formats support saving 1.
 	default:
-		if format != "docker-archive" {
-			return fmt.Errorf("unsupported format %q for saving multiple images (only docker-archive)", format)
+		if format != "docker-archive" && format != "oci-archive" {
+			return fmt.Errorf("unsupported format %q for saving multiple images (only docker-archive and oci-archive)", format)
 		}
 		if len(options.AdditionalTags) > 0 {
 			return errors.New("cannot save multiple images with multiple tags")
@@ -59,22 +60,24 @@ func (r *Runtime) Save(ctx context.Context, names []string, format, path string,
 
 	// Dispatch the save operations.
 	switch format {
-	case "oci-archive", "oci-dir", "docker-dir":
+	case "oci-dir", "docker-dir":
 		if len(names) > 1 {
 			return fmt.Errorf("%q does not support saving multiple images (%v)", format, names)
 		}
 		return r.saveSingleImage(ctx, names[0], format, path, options)
-
 	case "docker-archive":
 		options.ManifestMIMEType = manifest.DockerV2Schema2MediaType
 		return r.saveDockerArchive(ctx, names, path, options)
+	case "oci-archive":
+		options.ManifestMIMEType = ociv1.MediaTypeImageManifest
+		return r.saveOCIArchive(ctx, names, path, options)
 	}
 
 	return fmt.Errorf("unsupported format %q for saving images", format)
 }
 
 // saveSingleImage saves the specified image name to the specified path.
-// Supported formats are "oci-archive", "oci-dir" and "docker-dir".
+// Supported formats are "oci-dir" and "docker-dir".
 func (r *Runtime) saveSingleImage(ctx context.Context, name, format, path string, options *SaveOptions) error {
 	image, imageName, err := r.LookupImage(name, nil)
 	if err != nil {
@@ -100,9 +103,6 @@ func (r *Runtime) saveSingleImage(ctx context.Context, name, format, path string
 	// Prepare the destination reference.
 	var destRef types.ImageReference
 	switch format {
-	case "oci-archive":
-		destRef, err = ociArchiveTransport.NewReference(path, tag)
-
 	case "oci-dir":
 		destRef, err = ociTransport.NewReference(path, tag)
 		options.ManifestMIMEType = ociv1.MediaTypeImageManifest
@@ -226,4 +226,112 @@ func (r *Runtime) saveDockerArchive(ctx context.Context, names []string, path st
 	}
 
 	return nil
+}
+
+// saveOCIArchive saves the specified images indicated by names to path as an
+// OCI archive, deduplicating blobs across multiple images and tags.
+func (r *Runtime) saveOCIArchive(ctx context.Context, names []string, path string, options *SaveOptions) error {
+	additionalTags := []string{}
+	for _, tag := range options.AdditionalTags {
+		named, err := NormalizeName(tag)
+		if err != nil {
+			return err
+		}
+		tagged, withTag := named.(reference.NamedTagged)
+		if !withTag {
+			return fmt.Errorf("invalid additional tag %q: normalized to untagged %q", tag, named.String())
+		}
+		additionalTags = append(additionalTags, tagged.String())
+	}
+
+	type localImg struct {
+		image     *Image
+		destNames []string
+	}
+	orderedIDs := []string{}
+	localImages := make(map[string]*localImg)
+	visitedNames := make(map[string]bool)
+
+	for _, name := range names {
+		image, imageName, err := r.LookupImage(name, nil)
+		if err != nil {
+			return err
+		}
+		if imageName != "" {
+			if visitedNames[imageName] {
+				continue
+			}
+			visitedNames[imageName] = true
+		}
+
+		local, exists := localImages[image.ID()]
+		if !exists {
+			local = &localImg{image: image}
+			orderedIDs = append(orderedIDs, image.ID())
+		}
+
+		// Unless the image was referenced by ID, use the resolved name as a tag.
+		if !strings.HasPrefix(image.ID(), imageName) && !slices.Contains(local.destNames, imageName) {
+			local.destNames = append(local.destNames, imageName)
+		}
+
+		if !exists {
+			for _, tag := range additionalTags {
+				if !slices.Contains(local.destNames, tag) {
+					local.destNames = append(local.destNames, tag)
+				}
+			}
+		}
+
+		localImages[image.ID()] = local
+		if r.eventChannel != nil {
+			defer r.writeEvent(&Event{ID: image.ID(), Name: path, Time: time.Now(), Type: EventTypeImageSave})
+		}
+	}
+
+	writer, err := ociArchiveTransport.NewWriter(r.systemContextCopy(), path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := writer.Abort(); err != nil {
+			logrus.Errorf("Aborting writer of OCI archive: %v", err)
+		}
+	}()
+
+	c, err := r.newCopier(&options.CopyOptions)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+
+	for _, id := range orderedIDs {
+		local, exists := localImages[id]
+		if !exists {
+			return fmt.Errorf("internal error: saveOCIArchive: ID %s not found in local map", id)
+		}
+
+		destNames := local.destNames
+		if len(destNames) == 0 {
+			// Image was referenced solely by ID; preserve the empty OCI name.
+			destNames = []string{""}
+		}
+
+		srcRef, err := local.image.StorageReference()
+		if err != nil {
+			return err
+		}
+
+		for _, destName := range destNames {
+			destRef, err := writer.NewReference(destName)
+			if err != nil {
+				return err
+			}
+			if _, err := c.Copy(ctx, srcRef, destRef); err != nil {
+				return err
+			}
+		}
+	}
+
+	return writer.Close()
 }
