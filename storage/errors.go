@@ -37,6 +37,8 @@ var (
 	ErrLayerUsedByContainer = types.ErrLayerUsedByContainer
 	// ErrLayerUsedByImage is returned when the caller attempts to delete a layer that is an image's top layer.
 	ErrLayerUsedByImage = types.ErrLayerUsedByImage
+	// ErrLayerBeingRead is returned when the caller attempts to delete or rewrite a layer whose diff is being read.
+	ErrLayerBeingRead = types.ErrLayerBeingRead
 	// ErrLoadError indicates that there was an initialization error.
 	ErrLoadError = types.ErrLoadError
 	// ErrNotAContainer is returned when the caller attempts to delete a container that isn't a container.

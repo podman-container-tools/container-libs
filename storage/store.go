@@ -788,6 +788,8 @@ type store struct {
 	// - imageStore.start{Reading,Writing}
 	// - roImageStores[].startReading (in the order of the items of the roImageStores array)
 	// - containerStore.start{Reading,Writing}
+	// - a layer's pin (layerStore.diffPinned), taken only under layerStore.start{Reading,Writing} and never waited for;
+	//   a reader keeps it after releasing the store lock, until it closes the stream
 
 	// The following fields are only set when constructing store, and must never be modified afterwards.
 	// They are safe to access without any other locking.
@@ -2857,11 +2859,6 @@ func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, 
 					}
 				}
 			}
-			if commit {
-				if err = is.Delete(id); err != nil {
-					return err
-				}
-			}
 			layer := image.TopLayer
 			layersToRemoveMap := make(map[string]struct{})
 			layersToRemove = append(layersToRemove, image.MappedTopLayers...)
@@ -2902,6 +2899,17 @@ func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, 
 				layersToRemove = append(layersToRemove, layer)
 				layersToRemoveMap[layer] = struct{}{}
 				layer = parent
+			}
+			if commit {
+				// Refuse before the image is gone, so that its layers are not left behind.
+				for _, layer := range layersToRemove {
+					if err := checkNotPinned(rlstore, layer); err != nil {
+						return err
+					}
+				}
+				if err = is.Delete(id); err != nil {
+					return err
+				}
 			}
 		}
 		if !imageFound {
@@ -3039,6 +3047,16 @@ func (s *store) Delete(id string) (retErr error) {
 
 func (s *store) Wipe() error {
 	return s.writeToAllStores(func(rlstore rwLayerStore) error {
+		// Refuse before anything is gone, so that a pinned layer does not leave the store half wiped.
+		layers, err := rlstore.Layers()
+		if err != nil {
+			return err
+		}
+		for _, layer := range layers {
+			if err := checkNotPinned(rlstore, layer.ID); err != nil {
+				return err
+			}
+		}
 		if err := s.containerStore.Wipe(); err != nil {
 			return err
 		}
@@ -3298,6 +3316,19 @@ func (s *store) DiffSize(from, to string) (int64, error) {
 	return -1, ErrLayerUnknown
 }
 
+// openPinnedDiff opens a pinned diff of a layer in the primary layer store. errUseLockedDiff means the caller
+// must read it under the write lock, or look for it in the other layer stores.
+func openPinnedDiff(rlstore rwLayerStore, from, to string, options *DiffOptions) (io.ReadCloser, error) {
+	if err := rlstore.startReading(); err != nil {
+		return nil, err
+	}
+	defer rlstore.stopReading()
+	if !rlstore.Exists(to) {
+		return nil, fmt.Errorf("layer %s is not in the primary layer store: %w", to, errUseLockedDiff)
+	}
+	return rlstore.diffPinned(from, to, options)
+}
+
 func (s *store) Diff(from, to string, options *DiffOptions) (io.ReadCloser, error) {
 	// NaiveDiff could cause mounts to happen without a lock, so be safe
 	// and treat the .Diff operation as a Mount.
@@ -3311,6 +3342,11 @@ func (s *store) Diff(from, to string, options *DiffOptions) (io.ReadCloser, erro
 	rlstore, lstores, err := s.bothLayerStoreKindsLocked()
 	if err != nil {
 		return nil, err
+	}
+
+	// A pinned layer needs the store lock only to open it, so copying a large layer does not block other users of the store.
+	if rc, err := openPinnedDiff(rlstore, from, to, options); !errors.Is(err, errUseLockedDiff) {
+		return rc, err
 	}
 
 	// While the general rules require the layer store to only be locked RO (apart from known LOCKING BUGs)
@@ -3381,6 +3417,9 @@ func (s *store) ApplyStagedLayer(args ApplyStagedLayerOptions) (*Layer, error) {
 		// This code path exists only for cmd/containers/storage.applyDiffUsingStagingDirectory; we have tests that
 		// assume layer creation and applying a staged layer are separate steps. Production pull code always uses the
 		// other path, where layer creation is atomic.
+		if err := checkNotPinned(rlstore, args.ID); err != nil {
+			return layer, err
+		}
 		return layer, rlstore.applyDiffFromStagingDirectory(args.ID, args.DiffOutput, args.DiffOptions)
 	}
 

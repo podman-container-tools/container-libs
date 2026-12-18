@@ -35,6 +35,8 @@ var (
 	ErrLayerUsedByContainer = errors.New("layer is in use by a container")
 	// ErrLayerUsedByImage is returned when the caller attempts to delete a layer that is an image's top layer.
 	ErrLayerUsedByImage = errors.New("layer is in use by an image")
+	// ErrLayerBeingRead is returned when the caller attempts to delete or rewrite a layer whose diff is being read.
+	ErrLayerBeingRead = errors.New("layer is being read")
 	// ErrLoadError indicates that there was an initialization error.
 	ErrLoadError = errors.New("error loading storage metadata")
 	// ErrNotAContainer is returned when the caller attempts to delete a container that isn't a container.
