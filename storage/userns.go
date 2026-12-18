@@ -190,17 +190,17 @@ outer:
 		return 0, fmt.Errorf("cannot find layer %q", layerName)
 	}
 
+	// We only need to read /etc/passwd and /etc/group. Keep the parent's
+	// on-disk mappings so creating the temporary layer doesn't remap the image.
 	layerOptions := &LayerOptions{
 		IDMappingOptions: LayerIDMappingOptions{
-			HostUIDMapping: true,
-			HostGIDMapping: true,
-			UIDMap:         nil,
-			GIDMap:         nil,
+			HostUIDMapping: len(topLayer.UIDMap) == 0,
+			HostGIDMapping: len(topLayer.GIDMap) == 0,
+			UIDMap:         topLayer.UIDMap,
+			GIDMap:         topLayer.GIDMap,
 		},
 	}
 
-	// We need to create a temporary layer so we can mount it and lookup the
-	// maximum IDs used.
 	clayer, _, err := rlstore.create("", topLayer, nil, "", nil, layerOptions, false, nil)
 	if err != nil {
 		return 0, err
