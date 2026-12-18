@@ -15,6 +15,8 @@ var (
 	ErrDuplicateImageNames = errors.New("read-only image store assigns the same name to multiple images")
 	// ErrDuplicateLayerNames indicates that the read-only store uses the same name for multiple layers.
 	ErrDuplicateLayerNames = errors.New("read-only layer store assigns the same name to multiple layers")
+	// ErrDuplicateMatchingDigest indicates that multiple images have the same matching digest.
+	ErrDuplicateMatchingDigest = errors.New("multiple images have the same matching digest")
 	// ErrDuplicateName indicates that a name which is to be assigned to a new item is already being used.
 	ErrDuplicateName = errors.New("that name is already in use")
 	// ErrImageUnknown indicates that there was no image with the specified name or ID.
