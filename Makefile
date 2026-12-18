@@ -66,10 +66,11 @@ fmt: .install.golangci-lint
 vendor-in-container:
 	podman run --privileged --rm --env HOME=/root -v `pwd`:/src -w /src golang make vendor
 
+# Leaves before dependents: common/image consume storage.
 .PHONY: vendor
 vendor:
-	@$(MAKE) -C common tidy
-	@$(MAKE) -C image tidy
-	@$(MAKE) -C storage tidy
-	$(GO) work vendor
 	$(GO) work sync
+	@$(MAKE) -C storage tidy
+	@$(MAKE) -C image tidy
+	@$(MAKE) -C common tidy
+	$(GO) work vendor
