@@ -3,13 +3,62 @@
 package storage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	drivers "go.podman.io/storage/drivers"
 	"go.podman.io/storage/pkg/idtools"
 )
+
+type noRemapDriver struct {
+	drivers.Driver
+}
+
+func (noRemapDriver) UpdateLayerIDMap(string, *idtools.IDMappings, *idtools.IDMappings, string) error {
+	return errors.New("unexpected layer remap while sizing the user namespace")
+}
+
+func TestGetMaxSizeFromMappedImage(t *testing.T) {
+	s := newTestStore(t, StoreOptions{}).(*store)
+	t.Cleanup(func() { _, _ = s.Shutdown(true) })
+
+	// The VFS test store maps container root to the current UID and GID.
+	top, err := s.CreateLayer("", "", nil, "", false, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, top.UIDMap)
+	require.NotEmpty(t, top.GIDMap)
+
+	root, err := s.Mount(top.ID, "")
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(root, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc", "passwd"), []byte("app:x:2345:1234::/:/bin/sh\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc", "group"), []byte("other:x:3456:\n"), 0o644))
+	_, err = s.Unmount(top.ID, false)
+	require.NoError(t, err)
+
+	ls, err := s.getLayerStore()
+	require.NoError(t, err)
+	require.NoError(t, ls.startWriting())
+	defer ls.stopWriting()
+
+	layers := ls.(*layerStore)
+	original := layers.driver
+	layers.driver = noRemapDriver{original}
+	defer func() { layers.driver = original }()
+
+	size, err := s.getMaxSizeFromImage(&Image{TopLayer: top.ID}, ls, nil, "", "")
+	require.NoError(t, err)
+	require.Equal(t, uint32(3457), size)
+	remaining, err := ls.Layers()
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	require.Equal(t, top.ID, remaining[0].ID)
+}
 
 func TestGetAutoUserNSMapping(t *testing.T) {
 	type args struct {
