@@ -29,6 +29,9 @@ func newLChowner() *platformChowner {
 	}
 }
 
+// Darwin does not reconstruct hard links.
+func (*platformChowner) restoreParentMtimes() error { return nil }
+
 func (c *platformChowner) LChown(path string, info os.FileInfo, toHost, toContainer *idtools.IDMappings) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

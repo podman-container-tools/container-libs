@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"go.podman.io/storage/pkg/idtools"
 	"go.podman.io/storage/pkg/system"
@@ -18,16 +20,22 @@ type inode struct {
 	Ino uint64
 }
 
+type hardlinkTarget struct {
+	path     string
+	uid, gid int
+}
+
 type platformChowner struct {
 	mutex sync.Mutex
-	// inodes to path map, so the chowner can reconstruct hard links
-	// To save memory only elements that are known to be hard links are added.
-	inodes map[inode]string
+	// Only track hard links whose ownership changed during the walk.
+	inodes map[inode]hardlinkTarget
+	// Original mtimes of directories modified by relinking.
+	parentMtimes map[string]time.Time
 }
 
 func newLChowner() *platformChowner {
 	return &platformChowner{
-		inodes: make(map[inode]string),
+		inodes: make(map[inode]hardlinkTarget),
 	}
 }
 
@@ -42,21 +50,14 @@ func (c *platformChowner) LChown(path string, info os.FileInfo, toHost, toContai
 		Ino: st.Ino,
 	}
 
-	// Directories are assumed to never have hard links, they cannot be linked on Linux and the BSDs.
-	// Macos is the only one we know of that can but does not use the code here due "!darwin" build tag.
+	// Directory hard links are not supported on Linux and the BSDs.
 	isHardLink := !info.IsDir() && st.Nlink > 1
 
 	c.mutex.Lock()
+	target, found := c.inodes[i]
 
-	oldTarget, found := c.inodes[i]
-	// Only add entries when we know hard links exists to safe memory allocations and
-	// the total map size. Otherwise we risk going out of memory for very large directory trees.
-	if !found && isHardLink {
-		c.inodes[i] = path
-	}
-
-	// If we are dealing with a file with multiple links then keep the lock until the file is
-	// chowned to avoid a race where we link to the old version if the file is copied up.
+	// Finish the first chown before using its target, and serialize relinks
+	// so they cannot race with the initial parent timestamp lookup.
 	if found || isHardLink {
 		defer c.mutex.Unlock()
 	} else {
@@ -64,16 +65,12 @@ func (c *platformChowner) LChown(path string, info os.FileInfo, toHost, toContai
 	}
 
 	if found {
-		// If the dev/inode was already chowned then create a link to the old target instead
-		// of chowning it again.  This is necessary when the underlying file system breaks
-		// inodes on copy-up (as it is with overlay with index=off) to maintain the original
-		// link and correct file ownership.
-
-		// The target already exists so remove it before creating the link to the new target.
-		if err := os.Remove(path); err != nil {
-			return err
+		// An in-place chown is visible through every link. With overlay index=off,
+		// copy-up can instead leave this name pointing to the lower inode.
+		if int(st.Uid) == target.uid && int(st.Gid) == target.gid {
+			return nil
 		}
-		return os.Link(oldTarget, path)
+		return c.relink(target.path, path)
 	}
 
 	// Map an on-disk UID/GID pair from host to container
@@ -128,7 +125,45 @@ func (c *platformChowner) LChown(path string, info os.FileInfo, toHost, toContai
 				return fmt.Errorf("%s: %w", os.Args[0], err)
 			}
 		}
-
+		if isHardLink {
+			c.inodes[i] = hardlinkTarget{path: path, uid: uid, gid: gid}
+		}
 	}
 	return nil
+}
+
+// The caller holds the mutex. Save the mtime before the first unlink in
+// each directory, even if the subsequent link fails.
+func (c *platformChowner) relink(oldTarget, path string) error {
+	parent := filepath.Dir(path)
+	mtime, saved := c.parentMtimes[parent]
+	if !saved {
+		info, err := os.Stat(parent)
+		if err != nil {
+			return err
+		}
+		mtime = info.ModTime()
+	}
+
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if !saved {
+		if c.parentMtimes == nil {
+			c.parentMtimes = make(map[string]time.Time)
+		}
+		c.parentMtimes[parent] = mtime
+	}
+	return os.Link(oldTarget, path)
+}
+
+// Call after all walk workers have stopped, including on walk failure.
+func (c *platformChowner) restoreParentMtimes() error {
+	var errs []error
+	for path, mtime := range c.parentMtimes {
+		if err := os.Chtimes(path, time.Time{}, mtime); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
