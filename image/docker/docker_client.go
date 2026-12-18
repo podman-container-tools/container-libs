@@ -1052,6 +1052,7 @@ func (c *dockerClient) detectProperties(ctx context.Context) error {
 
 // fetchManifest fetches a manifest for (the repo of ref) + tagOrDigest.
 // The caller is responsible for ensuring tagOrDigest uses the expected format.
+// A 404 response is reported as an error wrapping errManifestHTTPStatus404.
 func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, tagOrDigest string) ([]byte, string, error) {
 	path := fmt.Sprintf(manifestPath, reference.Path(ref.ref), tagOrDigest)
 	headers := map[string][]string{
@@ -1064,7 +1065,7 @@ func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, t
 	logrus.Debugf("Content-Type from manifest GET is %q", res.Header.Get("Content-Type"))
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("reading manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), registryHTTPResponseToError(res))
+		return nil, "", fmt.Errorf("reading manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), manifestResponseToError(res))
 	}
 
 	manblob, err := iolimits.ReadAtMost(res.Body, iolimits.MaxManifestBodySize)
@@ -1073,6 +1074,28 @@ func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, t
 	}
 	return manblob, simplifyContentType(res.Header.Get("Content-Type")), nil
 }
+
+// manifestResponseToError returns the registry error for res, a manifest GET response
+// with a non-200 status; 404 responses are wrapped in errManifestHTTPStatus404.
+// This is a separate function only for unit tests.
+func manifestResponseToError(res *http.Response) error {
+	err := registryHTTPResponseToError(res)
+	if res.StatusCode == http.StatusNotFound {
+		err = errManifestHTTPStatus404{err}
+	}
+	return err
+}
+
+// errManifestHTTPStatus404 wraps the registry error for an HTTP 404 response to a
+// manifest GET, so that isManifestUnknownError can recognize such responses by the
+// HTTP status, which the OCI distribution spec requires for missing manifests,
+// unlike the response body. It exposes the wrapped error’s message and chain unchanged.
+type errManifestHTTPStatus404 struct {
+	err error
+}
+
+func (e errManifestHTTPStatus404) Error() string { return e.err.Error() }
+func (e errManifestHTTPStatus404) Unwrap() error { return e.err }
 
 // getExternalBlob returns the reader of the first available blob URL from urls, which must not be empty.
 // This function can return nil reader when no url is supported by this function. In this case, the caller
@@ -1210,21 +1233,11 @@ func isManifestUnknownError(err error) bool {
 	if errors.As(err, &ec) && ec.ErrorCode() == v2.ErrorCodeManifestUnknown {
 		return true
 	}
-	// registry.redhat.io as of October 2022
-	if e, ok := errors.AsType[errcode.Error](err); ok && e.ErrorCode() == errcode.ErrorCodeUnknown && e.Message == "Not Found" {
-		return true
-	}
-	// Harbor v2.10.2
-	if e, ok := errors.AsType[errcode.Error](err); ok && e.ErrorCode() == errcode.ErrorCodeUnknown && strings.Contains(strings.ToLower(e.Message), "not found") {
-		return true
-	}
-
-	// opencontainers/distribution-spec does not require the errcode.Error payloads to be used,
-	// but specifies that the HTTP status must be 404.
-	if unexpected, ok := errors.AsType[*unexpectedHTTPResponseError](err); ok && unexpected.StatusCode == http.StatusNotFound {
-		return true
-	}
-	return false
+	// The OCI distribution spec requires missing manifests to be reported with HTTP 404,
+	// but does not standardize the response body, which registries format incompatibly;
+	// fetchManifest marks such responses with errManifestHTTPStatus404.
+	_, ok := errors.AsType[errManifestHTTPStatus404](err)
+	return ok
 }
 
 // getSigstoreAttachmentManifest loads and parses the manifest for sigstore attachments for

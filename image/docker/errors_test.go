@@ -144,7 +144,6 @@ func TestRegistryHTTPResponseToError(t *testing.T) {
 			fn: func(t *testing.T, err error) {
 				var e errcode.Error
 				require.ErrorAs(t, err, &e)
-				// isManifestUnknownError is checking for this
 				assert.Equal(t, errcode.Error{
 					Code:    errcode.ErrorCodeUnknown, // The 404 value is not defined, and turns into Unknown
 					Message: "Not Found",
@@ -169,7 +168,6 @@ func TestRegistryHTTPResponseToError(t *testing.T) {
 			fn: func(t *testing.T, err error) {
 				var e *unexpectedHTTPResponseError
 				require.ErrorAs(t, err, &e)
-				// isManifestUnknownError is checking for this
 				assert.Equal(t, 404, e.StatusCode)
 				assert.Equal(t, []byte("Not found\r"), e.Response)
 			},
@@ -193,7 +191,6 @@ func TestRegistryHTTPResponseToError(t *testing.T) {
 			fn: func(t *testing.T, err error) {
 				var e errcode.Error
 				require.ErrorAs(t, err, &e)
-				// isManifestUnknownError is checking for this
 				assert.Equal(t, errcode.Error{
 					Code:    errcode.ErrorCodeUnknown, // The NOT_FOUND value is not defined, and turns into Unknown
 					Message: "artifact test/alpine:sha256-443205b0cfcc78444321d56a2fe273f06e27b2c72b5058f8d7e975997d45b015.sig not found",
