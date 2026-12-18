@@ -107,48 +107,54 @@ func TestOptionsChoose(t *testing.T) {
 	require.NoError(t, err)
 
 	cases := []struct {
-		opts             Options
-		wantDefault      digest.Algorithm
-		wantPreexisting  digest.Algorithm // Pre-existing sha512
-		wantCannotChange digest.Algorithm // Pre-existing sha512, CannotChange
-		wantUnavailable  digest.Algorithm // Pre-existing unavailable
+		opts                 Options
+		wantDefault          digest.Algorithm
+		wantPreexisting      digest.Algorithm // Pre-existing sha512
+		wantCannotChange     digest.Algorithm // Pre-existing sha512, CannotChange
+		wantMustUseCanonical digest.Algorithm // MustUseCanonical
+		wantUnavailable      digest.Algorithm // Pre-existing unavailable
 	}{
 		{
-			opts:             Options{}, // uninitialized
-			wantDefault:      "",
-			wantPreexisting:  "",
-			wantCannotChange: "",
-			wantUnavailable:  "",
+			opts:                 Options{}, // uninitialized
+			wantDefault:          "",
+			wantPreexisting:      "",
+			wantCannotChange:     "",
+			wantMustUseCanonical: "",
+			wantUnavailable:      "",
 		},
 		{
-			opts:             mustSHA384,
-			wantDefault:      digest.SHA384,
-			wantPreexisting:  digest.SHA384,
-			wantCannotChange: "",
+			opts:                 mustSHA384,
+			wantDefault:          digest.SHA384,
+			wantPreexisting:      digest.SHA384,
+			wantCannotChange:     "",
+			wantMustUseCanonical: "",
 			// Warning: We don’t generally _promise_ that unavailable digests are going to be silently ignored
 			// in these situations (e.g. we might still try to validate them when reading inputs).
 			wantUnavailable: digest.SHA384,
 		},
 		{
-			opts:             preferSHA384,
-			wantDefault:      digest.SHA384,
-			wantPreexisting:  digest.SHA384,
-			wantCannotChange: digest.SHA512,
-			wantUnavailable:  digest.SHA384,
+			opts:                 preferSHA384,
+			wantDefault:          digest.SHA384,
+			wantPreexisting:      digest.SHA384,
+			wantCannotChange:     digest.SHA512,
+			wantMustUseCanonical: digest.SHA256,
+			wantUnavailable:      digest.SHA384,
 		},
 		{
-			opts:             defaultSHA384,
-			wantDefault:      digest.SHA384,
-			wantPreexisting:  digest.SHA512,
-			wantCannotChange: digest.SHA512,
-			wantUnavailable:  digest.SHA384,
+			opts:                 defaultSHA384,
+			wantDefault:          digest.SHA384,
+			wantPreexisting:      digest.SHA512,
+			wantCannotChange:     digest.SHA512,
+			wantMustUseCanonical: digest.SHA256,
+			wantUnavailable:      digest.SHA384,
 		},
 		{
-			opts:             CanonicalDefault(),
-			wantDefault:      digest.SHA256,
-			wantPreexisting:  digest.SHA512,
-			wantCannotChange: digest.SHA512,
-			wantUnavailable:  digest.SHA256,
+			opts:                 CanonicalDefault(),
+			wantDefault:          digest.SHA256,
+			wantPreexisting:      digest.SHA512,
+			wantCannotChange:     digest.SHA512,
+			wantMustUseCanonical: digest.SHA256,
+			wantUnavailable:      digest.SHA256,
 		},
 	}
 	for _, c := range cases {
@@ -165,10 +171,13 @@ func TestOptionsChoose(t *testing.T) {
 		run(Situation{}, c.wantDefault)
 		run(Situation{Preexisting: sha512Digest}, c.wantPreexisting)
 		run(Situation{Preexisting: sha512Digest, CannotChangeAlgorithmReason: "test reason"}, c.wantCannotChange)
+		run(Situation{MustUseCanonicalReason: "test reason"}, c.wantMustUseCanonical)
+		run(Situation{Preexisting: sha512Digest, MustUseCanonicalReason: "test reason"}, c.wantMustUseCanonical) // Preexisting does not matter here
 		run(Situation{Preexisting: unknownDigest}, c.wantUnavailable)
 
 		run(Situation{Preexisting: unknownDigest, CannotChangeAlgorithmReason: "test reason"}, "")
 		run(Situation{CannotChangeAlgorithmReason: "test reason"}, "") // CannotChangeAlgorithm with missing Preexisting
+		run(Situation{Preexisting: sha512Digest, CannotChangeAlgorithmReason: "cannot change reason", MustUseCanonicalReason: "must use reason"}, "")
 	}
 }
 

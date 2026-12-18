@@ -148,10 +148,20 @@ type PutBlobPartialOptions struct {
 
 // TryReusingBlobOptions are used in TryReusingBlobWithOptions.
 type TryReusingBlobOptions struct {
-	Cache blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Cache   blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Digests digests.Options
 	// If true, it is allowed to use an equivalent of the desired blob;
 	// in that case the returned info may not match the input.
 	CanSubstitute bool
+	// If not "", this is the reason the destination must use precisely the input digest
+	// (in particular, use that algorithm).
+	// This implies !CanSubstitute, but there is still a difference, which matters only
+	// if options.Digests is set to "prefer" a different digest algorithm than the input.
+	// In that case, if CannotChangeDigestReason == "", we do have the option to use the preferred
+	// digest algorithm (by uploading), so TryReusingBlobWithOptions should reject the match.
+	// OTOH, if CannotChangeDigestReason != "", that overrides the preferred digest algorithm,
+	// and the match should be accepted.
+	CannotChangeDigestReason string
 
 	// The following fields are new to internal/private.  Users of internal/private MUST fill them in,
 	// but they also must expect that they will be ignored by types.ImageDestination transports.
