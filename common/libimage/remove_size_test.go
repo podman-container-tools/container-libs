@@ -3,9 +3,16 @@
 package libimage
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
+	digest "github.com/opencontainers/go-digest"
+	ociv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/common/pkg/config"
 	"go.podman.io/storage"
@@ -18,28 +25,7 @@ import (
 func TestRemoveImagesReportedSize(t *testing.T) {
 	runtime := testNewRuntime(t)
 	ctx := context.Background()
-
-	pulledImages, err := runtime.Pull(ctx, "dir:testdata/scratch-dir-5pec!@L", config.PullPolicyAlways, &PullOptions{})
-	require.NoError(t, err)
-	require.Len(t, pulledImages, 1)
-
-	// Create a second image on top of the *same* layer, so both images share
-	// all of their layer data.
-	src, err := pulledImages[0].storageReference.NewImageSource(ctx, &runtime.systemContext)
-	require.NoError(t, err)
-	defer src.Close()
-	manifest, _, err := src.GetManifest(ctx, nil)
-	require.NoError(t, err)
-
-	_, err = runtime.store.CreateImage("", []string{"localhost/shared:latest"},
-		pulledImages[0].storageImage.TopLayer, "", &storage.ImageOptions{
-			BigData: []storage.ImageBigDataOption{{
-				Key:    storage.ImageDigestBigDataKey,
-				Data:   manifest,
-				Digest: pulledImages[0].storageImage.Digest,
-			}},
-		})
-	require.NoError(t, err)
+	testCreateSharedLayerImages(t, ctx, runtime)
 
 	_, totalSize, err := runtime.DiskUsage(ctx)
 	require.NoError(t, err)
@@ -64,4 +50,205 @@ func TestRemoveImagesReportedSize(t *testing.T) {
 	// Size still reports the full size of each image, so it double counts the
 	// shared layer.  That is what FreedSize exists to avoid.
 	require.Greater(t, size, freed)
+}
+
+// A dry run must report the same FreedSize as the real run when the removed
+// images share a layer.  The dry run leaves every image in the store, so each
+// removal still sees the other image holding the shared layer.
+func TestRemoveImagesDryRunSharedLayerSize(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+	ids := testCreateSharedLayerImages(t, ctx, runtime)
+
+	_, totalSize, err := runtime.DiskUsage(ctx)
+	require.NoError(t, err)
+	require.Positive(t, totalSize)
+
+	// Explicit IDs keep the report order the same in both runs.
+	rmReports, rmErrors := testRemoveImagesDryRun(t, ctx, runtime, ids, &RemoveImagesOptions{WithSize: true})
+	require.Nil(t, rmErrors)
+	require.Len(t, rmReports, 2)
+
+	// Guards against both runs being equally wrong, which the helper cannot see.
+	var freed int64
+	for _, report := range rmReports {
+		freed += report.FreedSize
+	}
+	require.Equal(t, totalSize, freed)
+}
+
+// A dry run must report the same FreedSize as the real run when removing an
+// image prunes its dangling parent.  The dry run leaves the child in the
+// store, so its layer still sits on top of the parent's layer.
+func TestRemoveImagesDryRunParentChainSize(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+	parent, child := testCreateParentAndChildImages(t, ctx, runtime)
+
+	_, totalSize, err := runtime.DiskUsage(ctx)
+	require.NoError(t, err)
+	require.Positive(t, totalSize)
+
+	rmReports, rmErrors := testRemoveImagesDryRun(t, ctx, runtime, []string{child.ID()}, &RemoveImagesOptions{WithSize: true})
+	require.Nil(t, rmErrors)
+	require.Len(t, rmReports, 2)
+	require.Equal(t, child.ID(), rmReports[0].ID)
+	require.Equal(t, parent.ID(), rmReports[1].ID, "the dangling parent must be pruned")
+
+	// Guards against both runs being equally wrong, which the helper cannot see.
+	var freed int64
+	for _, report := range rmReports {
+		require.True(t, report.Removed)
+		freed += report.FreedSize
+	}
+	require.Equal(t, totalSize, freed)
+}
+
+// A dry run must match the real run when an image that keeps a child is
+// reached twice.  The real run deletes the image on the first visit, while
+// Removed stays false because of the child, so the second visit no longer
+// finds it; the dry run still does.
+func TestRemoveImagesDryRunRevisitImageWithChildren(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+	parent, _ := testCreateParentAndChildImages(t, ctx, runtime)
+
+	rmReports, rmErrors := testRemoveImagesDryRun(t, ctx, runtime, []string{parent.ID(), parent.ID()}, &RemoveImagesOptions{WithSize: true})
+	require.Nil(t, rmErrors)
+	require.Len(t, rmReports, 1)
+	// The second visit must not overwrite what the first one reported.
+	require.False(t, rmReports[0].Removed, "the parent still has a child")
+	require.Positive(t, rmReports[0].FreedSize, "deleting the parent frees its big data")
+}
+
+// A forced dry run must report the same FreedSize as the real run when a
+// container uses the image.  The real run removes the container first, so the
+// dry run must treat it as removed instead of failing on it.
+func TestRemoveImagesDryRunForceContainerSize(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+	parent, child := testCreateParentAndChildImages(t, ctx, runtime)
+
+	_, totalSize, err := runtime.DiskUsage(ctx)
+	require.NoError(t, err)
+	require.Positive(t, totalSize)
+
+	_, err = runtime.store.CreateContainer("", nil, child.ID(), "", "", nil)
+	require.NoError(t, err)
+
+	rmReports, rmErrors := testRemoveImagesDryRun(t, ctx, runtime, []string{child.ID()}, &RemoveImagesOptions{Force: true, WithSize: true})
+	require.Nil(t, rmErrors)
+	require.Len(t, rmReports, 2)
+	require.Equal(t, child.ID(), rmReports[0].ID)
+	require.Equal(t, parent.ID(), rmReports[1].ID, "the dangling parent must be pruned")
+
+	var freed int64
+	for _, report := range rmReports {
+		require.True(t, report.Removed)
+		freed += report.FreedSize
+	}
+	require.Equal(t, totalSize, freed)
+}
+
+// testCreateParentAndChildImages pulls an image and a child of it: an image
+// with one more layer on top of the parent's layer, and the parent's history
+// plus one entry, which is what makes libimage treat them as parent and
+// child.  The parent is untagged, so removing the child prunes it.
+func testCreateParentAndChildImages(t *testing.T, ctx context.Context, runtime *Runtime) (parent, child *Image) {
+	const parentDir = "testdata/scratch-dir-5pec!@L"
+	pulledImages, err := runtime.Pull(ctx, "dir:"+parentDir, config.PullPolicyAlways, &PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, pulledImages, 1)
+	parent = pulledImages[0]
+
+	// The child's own layer, a tar holding one file.
+	var layer bytes.Buffer
+	tw := tar.NewWriter(&layer)
+	content := []byte("child")
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "child", Mode: 0o644, Size: int64(len(content))}))
+	_, err = tw.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	layerDigest := digest.FromBytes(layer.Bytes())
+
+	// The child's config and manifest are the parent's, plus that layer.
+	readParentFile := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join(parentDir, name))
+		require.NoError(t, err)
+		return data
+	}
+	var manifest ociv1.Manifest
+	require.NoError(t, json.Unmarshal(readParentFile("manifest.json"), &manifest))
+	var imageConfig ociv1.Image
+	require.NoError(t, json.Unmarshal(readParentFile(manifest.Config.Digest.Encoded()), &imageConfig))
+	parentLayer := manifest.Layers[0].Digest.Encoded()
+
+	imageConfig.RootFS.DiffIDs = append(imageConfig.RootFS.DiffIDs, layerDigest)
+	imageConfig.History = append(imageConfig.History, ociv1.History{CreatedBy: "child"})
+	configBytes, err := json.Marshal(imageConfig)
+	require.NoError(t, err)
+	manifest.Config.Digest = digest.FromBytes(configBytes)
+	manifest.Config.Size = int64(len(configBytes))
+	manifest.Layers = append(manifest.Layers, ociv1.Descriptor{
+		MediaType: ociv1.MediaTypeImageLayer,
+		Digest:    layerDigest,
+		Size:      int64(layer.Len()),
+	})
+	manifestBytes, err := json.Marshal(manifest)
+	require.NoError(t, err)
+
+	childDir := t.TempDir()
+	for name, data := range map[string][]byte{
+		"version":                        readParentFile("version"),
+		"manifest.json":                  manifestBytes,
+		manifest.Config.Digest.Encoded(): configBytes,
+		parentLayer:                      readParentFile(parentLayer),
+		layerDigest.Encoded():            layer.Bytes(),
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(childDir, name), data, 0o644))
+	}
+
+	pulledImages, err = runtime.Pull(ctx, "dir:"+childDir, config.PullPolicyAlways, &PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, pulledImages, 1)
+	child = pulledImages[0]
+
+	for _, name := range slices.Clone(parent.Names()) {
+		require.NoError(t, parent.Untag(name))
+	}
+
+	// Make sure the fixture is what the tests rely on.
+	childParent, err := child.Parent(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, childParent)
+	require.Equal(t, parent.ID(), childParent.ID())
+
+	return parent, child
+}
+
+// testCreateSharedLayerImages pulls an image and creates a second image on
+// top of the *same* layer, so both images share all of their layer data.  It
+// returns the IDs of both images.
+func testCreateSharedLayerImages(t *testing.T, ctx context.Context, runtime *Runtime) []string {
+	pulledImages, err := runtime.Pull(ctx, "dir:testdata/scratch-dir-5pec!@L", config.PullPolicyAlways, &PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, pulledImages, 1)
+
+	src, err := pulledImages[0].storageReference.NewImageSource(ctx, &runtime.systemContext)
+	require.NoError(t, err)
+	defer src.Close()
+	manifest, _, err := src.GetManifest(ctx, nil)
+	require.NoError(t, err)
+
+	shared, err := runtime.store.CreateImage("", []string{"localhost/shared:latest"},
+		pulledImages[0].storageImage.TopLayer, "", &storage.ImageOptions{
+			BigData: []storage.ImageBigDataOption{{
+				Key:    storage.ImageDigestBigDataKey,
+				Data:   manifest,
+				Digest: pulledImages[0].storageImage.Digest,
+			}},
+		})
+	require.NoError(t, err)
+
+	return []string{pulledImages[0].ID(), shared.ID}
 }
