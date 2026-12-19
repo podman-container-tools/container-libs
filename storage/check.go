@@ -825,7 +825,16 @@ func compareFileInfo(a, b checkFileInfo, idmap *idtools.IDMappings, ignore check
 	if a.size != b.size {
 		comparison = append(comparison, fmt.Sprintf("size:%d￫%d", a.size, b.size))
 	}
-	if (os.ModeType|os.ModePerm)&a.mode != (os.ModeType|os.ModePerm)&b.mode && !ignore.permissions {
+	// Symlink permission bits are not meaningful on Linux (there is no lchmod),
+	// and extraction already ignores them (pkg/archive handleLChmod). Comparing
+	// them against on-disk lstat results (always 0777) produces false positives
+	// when the tar header recorded any other mode.
+	aMode, bMode := a.mode, b.mode
+	if a.typeflag == tar.TypeSymlink || b.typeflag == tar.TypeSymlink {
+		aMode &^= os.ModePerm
+		bMode &^= os.ModePerm
+	}
+	if (os.ModeType|os.ModePerm)&aMode != (os.ModeType|os.ModePerm)&bMode && !ignore.permissions {
 		comparison = append(comparison, fmt.Sprintf("mode:%04o￫%04o", a.mode, b.mode))
 	}
 	if a.mtime != b.mtime && !ignore.timestamps {
