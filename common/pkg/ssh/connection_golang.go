@@ -242,6 +242,22 @@ func GetUserInfo(uri *url.URL) (*url.Userinfo, error) {
 	return url.User(usr.Username), nil
 }
 
+// newKnownHostsDB loads the known_hosts database at path. A file whose
+// entries all use algorithms this build cannot parse (for example
+// ssh-mldsa44-ed25519 without ML-DSA support) is treated as empty, matching
+// how unparseable lines are already skipped in a mixed file.
+func newKnownHostsDB(path string) (*knownhosts.HostKeyDB, error) {
+	known, err := knownhosts.NewDB(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return known, err
+	}
+	if !strings.Contains(err.Error(), "no valid entries") {
+		return nil, err
+	}
+	logrus.Warnf("Ignoring known_hosts file %q with no entries this build can parse: %v", path, err)
+	return knownhosts.NewDB()
+}
+
 // ValidateAndConfigure will take a ssh url and an identity key (rsa and the like) and ensure the information given is valid
 // iden can be blank to mean no identity key
 // once the function validates the information it creates and returns an ssh.ClientConfig.
@@ -313,7 +329,7 @@ func ValidateAndConfigure(uri *url.URL, iden string, insecureIsMachineConnection
 	} else {
 		// Only create/read known_hosts when insecureIsMachineConnection is not set to avoid parsing it needlessly.
 		keyFilePath := filepath.Join(homedir.Get(), ".ssh", "known_hosts")
-		known, err := knownhosts.NewDB(keyFilePath)
+		known, err := newKnownHostsDB(keyFilePath)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return nil, err
@@ -329,7 +345,7 @@ func ValidateAndConfigure(uri *url.URL, iden string, insecureIsMachineConnection
 				return nil, err
 			}
 			k.Close()
-			known, err = knownhosts.NewDB(keyFilePath)
+			known, err = newKnownHostsDB(keyFilePath)
 			if err != nil {
 				return nil, err
 			}
