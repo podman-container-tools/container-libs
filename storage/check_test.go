@@ -138,3 +138,31 @@ func TestImplicitDirectorySize(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(7), payload.size)
 }
+
+func TestCompareCheckDirectoryDevicesInUserNS(t *testing.T) {
+	expected := newCheckDirectoryDefaults()
+	for _, hdr := range []*tar.Header{
+		{Name: "dev", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "dev/null", Typeflag: tar.TypeChar, Mode: 0o666, Devmajor: 1, Devminor: 3},
+		{Name: "dev/loop0", Typeflag: tar.TypeBlock, Mode: 0o660, Devmajor: 7, Devminor: 0},
+		{Name: "dev/fifo", Typeflag: tar.TypeFifo, Mode: 0o644},
+	} {
+		expected.header(hdr)
+	}
+	// device nodes can't be created in a user namespace, so they are missing
+	// from the extracted layer, but the FIFO is there
+	actual := newCheckDirectoryDefaults()
+	for _, hdr := range []*tar.Header{
+		{Name: "dev", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "dev/fifo", Typeflag: tar.TypeFifo, Mode: 0o644},
+	} {
+		actual.header(hdr)
+	}
+
+	assert.ElementsMatch(t, []string{"-/dev/null", "-/dev/loop0"}, compareCheckDirectory(expected, actual, nil, checkIgnore{}))
+	assert.Empty(t, compareCheckDirectory(expected, actual, nil, checkIgnore{devices: true}))
+
+	// a FIFO is still expected to be there
+	delete(actual.directory["dev"].file, "fifo")
+	assert.Equal(t, []string{"-/dev/fifo"}, compareCheckDirectory(expected, actual, nil, checkIgnore{devices: true}))
+}

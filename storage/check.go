@@ -19,6 +19,7 @@ import (
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
 	"go.podman.io/storage/pkg/ioutils"
+	"go.podman.io/storage/pkg/unshare"
 	"go.podman.io/storage/types"
 )
 
@@ -80,7 +81,7 @@ type CheckOptions struct {
 // layer to the contents that we'd expect it to have to ignore certain
 // discrepancies
 type checkIgnore struct {
-	ownership, timestamps, permissions, filetype bool
+	ownership, timestamps, permissions, filetype, devices bool
 }
 
 // CheckMost returns a CheckOptions with mostly just "quick" checks enabled.
@@ -171,6 +172,11 @@ func (s *store) Check(options *CheckOptions) (CheckReport, error) {
 				ignore.timestamps = true
 			}
 		}
+	}
+	if unshare.IsRootless() {
+		// device nodes can't be created in a user namespace, so they were
+		// skipped when the layers were extracted
+		ignore.devices = true
 	}
 
 	if options == nil {
@@ -1091,6 +1097,10 @@ func compareCheckSubdirectory(path string, a, b *checkDirectory, idmap *idtools.
 	}
 	for aname, afile := range a.file {
 		if bfile, present := b.file[aname]; !present {
+			if ignore.devices && (afile.typeflag == tar.TypeChar || afile.typeflag == tar.TypeBlock) {
+				// device node that couldn't be created
+				continue
+			}
 			// non-directory removed or replaced
 			diff = append(diff, "-"+path+"/"+aname)
 		} else {
