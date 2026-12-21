@@ -48,6 +48,25 @@ func newTestStore(t *testing.T, testOptions StoreOptions) Store {
 	return store
 }
 
+// newStoreOverReadOnlyCopy shuts roStore down.
+func newStoreOverReadOnlyCopy(t *testing.T, roStore Store) Store {
+	t.Helper()
+	roStoreRoot := roStore.GraphRoot()
+	_, err := roStore.Shutdown(false)
+	require.NoError(t, err)
+
+	// Copy the graph root to a fresh path so the global lock file cache
+	// doesn't conflict (the first store registered these locks as RW).
+	roStoreCopy := t.TempDir()
+	require.NoError(t, os.CopyFS(roStoreCopy, os.DirFS(roStoreRoot)))
+
+	rwStore := newTestStore(t, StoreOptions{
+		GraphDriverOptions: []string{"imagestore=" + roStoreCopy},
+	})
+	t.Cleanup(func() { _, _ = rwStore.Shutdown(true) })
+	return rwStore
+}
+
 func TestStore(t *testing.T) {
 	pullOpts := map[string]string{"Test1": "test1", "Test2": "test2"}
 	store := newTestStore(t, StoreOptions{
@@ -628,4 +647,26 @@ func TestStoreDelete(t *testing.T) {
 	require.Nil(t, err)
 
 	store.Free()
+}
+
+func TestCreateImageDuplicateName(t *testing.T) {
+	store := newTestStore(t, StoreOptions{})
+	_, err := store.CreateImage("image1", []string{"repo:a"}, "", "", nil)
+	require.NoError(t, err)
+
+	_, err = store.CreateImage("image2", []string{"repo:a"}, "", "", nil)
+	require.ErrorIs(t, err, ErrDuplicateName)
+}
+
+func TestAddNamesPullUpKeepsFlags(t *testing.T) {
+	roStore := newTestStore(t, StoreOptions{})
+	flags := map[string]any{"flag": "value"}
+	_, err := roStore.CreateImage("image1", []string{"repo:a"}, "", "", &ImageOptions{Flags: flags})
+	require.NoError(t, err)
+	rwStore := newStoreOverReadOnlyCopy(t, roStore)
+
+	require.NoError(t, rwStore.AddNames("image1", []string{"repo:b"}))
+	got, err := rwStore.Image("image1")
+	require.NoError(t, err)
+	assert.Equal(t, flags, got.Flags)
 }
