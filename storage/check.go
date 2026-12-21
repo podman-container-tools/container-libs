@@ -1016,29 +1016,24 @@ func (c *checkDirectory) header(hdr *tar.Header) {
 // headers updates a checkDirectory using information from the passed-in header slice
 func (c *checkDirectory) headers(hdrs []*tar.Header) {
 	hdrs = slices.Clone(hdrs)
-	// sort the headers from the diff to ensure that whiteouts appear
-	// before content when they both appear in the same directory, per
+	// sort the headers from the diff so that whiteouts are applied before
+	// any content, since a whiteout only hides content from lower layers and
+	// never content from the same layer, even in a subdirectory of an opaque
+	// directory, per
 	// https://github.com/opencontainers/image-spec/blob/main/layer.md#whiteouts
-	// and that hard links appear after other types of entries
-	slices.SortStableFunc(hdrs, func(a, b *tar.Header) int {
-		if a.Typeflag != tar.TypeLink && b.Typeflag == tar.TypeLink {
-			return -1
-		}
-		if a.Typeflag == tar.TypeLink && b.Typeflag != tar.TypeLink {
+	// and so that hard links appear after other types of entries
+	order := func(hdr *tar.Header) int {
+		switch {
+		case strings.HasPrefix(path.Base(hdr.Name), archive.WhiteoutPrefix):
+			return 0
+		case hdr.Typeflag == tar.TypeLink:
+			return 2
+		default:
 			return 1
 		}
-		adir, afile := path.Split(a.Name)
-		bdir, bfile := path.Split(b.Name)
-		if adir != bdir {
-			return cmp.Compare(a.Name, b.Name)
-		}
-		if afile == archive.WhiteoutOpaqueDir {
-			return -1
-		}
-		if strings.HasPrefix(afile, archive.WhiteoutPrefix) && !strings.HasPrefix(bfile, archive.WhiteoutPrefix) {
-			return -1
-		}
-		return 0
+	}
+	slices.SortStableFunc(hdrs, func(a, b *tar.Header) int {
+		return cmp.Compare(order(a), order(b))
 	})
 	for _, hdr := range hdrs {
 		c.header(hdr)
