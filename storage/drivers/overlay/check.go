@@ -71,7 +71,7 @@ func doesSupportNativeDiff(d, mountOpts string) error {
 	if data != "" {
 		opts = fmt.Sprintf("%s,%s", opts, data)
 	}
-	if err := unix.Mount("overlay", filepath.Join(td, "merged"), "overlay", uintptr(flags), opts); err != nil {
+	if err := mountCheckOverlay(filepath.Join(td, "merged"), uintptr(flags), opts); err != nil {
 		return fmt.Errorf("failed to mount overlay: %w", err)
 	}
 	defer func() {
@@ -155,7 +155,7 @@ func doesMetacopy(d, mountOpts string) (bool, error) {
 	if data != "" {
 		opts = fmt.Sprintf("%s,%s", opts, data)
 	}
-	if err := unix.Mount("overlay", filepath.Join(td, "merged"), "overlay", uintptr(flags), opts); err != nil {
+	if err := mountCheckOverlay(filepath.Join(td, "merged"), uintptr(flags), opts); err != nil {
 		// EINVAL means the kernel does not support the metacopy option.
 		// EACCES/EPERM mean the mount is not permitted in this environment
 		// (e.g. an unprivileged mount in a restricted user namespace); the
@@ -278,8 +278,7 @@ func supportsIdmappedLowerLayers(home string) (bool, error) {
 	if unshare.IsRootless() {
 		opts = fmt.Sprintf("%s,userxattr", opts)
 	}
-	flags := uintptr(0)
-	if err := unix.Mount("overlay", mergedDir, "overlay", flags, opts); err != nil {
+	if err := mountCheckOverlay(mergedDir, 0, opts); err != nil {
 		return false, err
 	}
 	defer func() {
@@ -313,11 +312,24 @@ func supportsDataOnlyLayers(home string) (bool, error) {
 	_ = idtools.MkdirAndChown(workDir, 0o700, idPair)
 
 	opts := fmt.Sprintf("lowerdir=%s::%s,upperdir=%s,workdir=%s,metacopy=on", lowerDir, lowerDirDataOnly, upperDir, workDir)
-	flags := uintptr(0)
-	if err := unix.Mount("overlay", mergedDir, "overlay", flags, opts); err != nil {
+	if err := mountCheckOverlay(mergedDir, 0, opts); err != nil {
 		return false, err
 	}
 	_ = unix.Unmount(mergedDir, unix.MNT_DETACH)
 
 	return true, nil
+}
+
+// mountCheckOverlay mounts an overlay for a feature check. The check's
+// directories are removed right after, so the mount is volatile: unmounting a
+// non-volatile overlay syncs the filesystem that holds the upper directory,
+// which waits for every dirty page on it, not only the check's. Kernels before
+// 5.10 reject the option, so on EINVAL the mount is retried without it.
+func mountCheckOverlay(target string, flags uintptr, opts string) error {
+	err := unix.Mount("overlay", target, "overlay", flags, opts+",volatile")
+	if errors.Is(err, unix.EINVAL) {
+		logrus.Debugf("overlay: volatile might not be supported, retrying the check mount without it: %v", err)
+		err = unix.Mount("overlay", target, "overlay", flags, opts)
+	}
+	return err
 }
