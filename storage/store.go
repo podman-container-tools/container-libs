@@ -443,6 +443,11 @@ type Store interface {
 	// Duplicate names are removed from the list automatically.
 	RemoveNames(id string, names []string) error
 
+	// AddImageNameWithDigests is like AddNames, but only for images, and it
+	// records digests in Image.NameDigests. The name must be a valid image
+	// reference, and each digest must already be in the image's Digests.
+	AddImageNameWithDigests(id, name string, digests []digest.Digest) error
+
 	// ListImageBigData retrieves a list of the (possibly large) chunks of
 	// named data associated with an image.
 	ListImageBigData(id string) ([]string, error)
@@ -734,6 +739,8 @@ type ImageOptions struct {
 	// NamesHistory is used for guessing for what this image was named when a container was created based
 	// on it, but it no longer has any names.
 	NamesHistory []string
+	// nameDigests is only set when an image from a read-only store is pulled up.
+	nameDigests map[string][]digest.Digest
 	// Flags is a set of named flags and their values to store with the image.  Currently these can only
 	// be set when the image record is created, but that could change in the future.
 	Flags map[string]any
@@ -2571,6 +2578,7 @@ func readOnlyImageOptions(store roImageStore, i *Image) (ImageOptions, error) {
 		Digests:      copySlicePreferringNil(i.Digests),
 		Metadata:     i.Metadata,
 		NamesHistory: copySlicePreferringNil(i.NamesHistory),
+		nameDigests:  copyNameDigests(i.NameDigests),
 	}
 	for _, key := range i.BigDataNames {
 		data, err := store.BigData(i.ID, key)
@@ -2654,6 +2662,21 @@ func (s *store) updateNames(id string, names []string, op updateNameOperation) e
 	}
 
 	return ErrLayerUnknown
+}
+
+func (s *store) AddImageNameWithDigests(id, name string, digests []digest.Digest) error {
+	if err := s.imageStore.startWriting(); err != nil {
+		return err
+	}
+	defer s.imageStore.stopWriting()
+	found, err := s.pullUpImageIfReadOnly(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("locating image with ID %q: %w", id, ErrImageUnknown)
+	}
+	return s.imageStore.addNameWithDigests(id, name, digests)
 }
 
 func (s *store) Names(id string) ([]string, error) {
