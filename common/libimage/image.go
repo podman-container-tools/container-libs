@@ -420,6 +420,22 @@ func (i *Image) remove(ctx context.Context, rmMap map[string]*RemoveImageReport,
 	return i.removeRecursive(ctx, rmMap, processedIDs, referencedBy, options)
 }
 
+// matchesOnlyByRecord returns whether name is a repo@digest reference and no name
+// of the image has the same repo, so that only Image.NameDigests can match it.
+func (i *Image) matchesOnlyByRecord(name string) bool {
+	ref, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return false
+	}
+	if _, isDigested := ref.(reference.Digested); !isDigested {
+		return false
+	}
+	return !slices.ContainsFunc(i.Names(), func(imageName string) bool {
+		named, err := reference.ParseNormalizedNamed(imageName)
+		return err == nil && named.Name() == ref.Name()
+	})
+}
+
 func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveImageReport, processedIDs []string, referencedBy string, options *RemoveImagesOptions) ([]string, error) {
 	// If referencedBy is empty, the image is considered to be removed via
 	// `image remove --all` which alters the logic below.
@@ -476,19 +492,24 @@ func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveIma
 	skipRemove := false
 	numNames := len(i.Names())
 
-	// NOTE: the `numNames != 1` check is not only a performance
+	if numNames > 0 && i.matchesOnlyByRecord(referencedBy) {
+		return processedIDs, fmt.Errorf("unable to delete image %q by %q: it has only tags of other repositories (%s): remove the image by its ID instead", i.ID(), referencedBy, i.Names())
+	}
+
+	// NOTE: the `numNames > 1` check is not only a performance
 	// optimization but also preserves existing Podman/Docker behaviour.
 	// If image "foo" is used by a container and has only this tag/name,
 	// an `rmi foo` will not untag "foo" but instead attempt to remove the
 	// entire image.  If there's a container using "foo", we should get an
-	// error.
-	if referencedBy != "" && numNames != 1 {
+	// error.  An image without names, found by a digest of a name that moved
+	// to another image, has nothing to untag.
+	if referencedBy != "" && numNames > 1 {
 		byID := strings.HasPrefix(i.ID(), referencedBy)
 		byDigest := strings.HasPrefix(referencedBy, "sha256:")
 		if !options.Force {
-			if byID && numNames > 1 {
+			if byID {
 				return processedIDs, fmt.Errorf("unable to delete image %q by ID with more than one tag (%s): please force removal", i.ID(), i.Names())
-			} else if byDigest && numNames > 1 {
+			} else if byDigest {
 				// FIXME - Docker will remove the digest but containers storage
 				// does not support that yet, so our hands are tied.
 				return processedIDs, fmt.Errorf("unable to delete image %q by digest with more than one tag (%s): please force removal", i.ID(), i.Names())

@@ -855,6 +855,13 @@ func TestStorageImageDestinationCommitNameDigests(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, movedFrom.Names, images[4].Names[0])
 	assert.Equal(t, []digest.Digest{amd64.digest, listDigest}, movedFrom.NameDigests[images[4].Names[0]])
+
+	ref, err := Transport.ParseReference("list@" + amd64.digest.String())
+	require.NoError(t, err)
+	require.NoError(t, store.RemoveNames(movedFrom.ID, movedFrom.Names))
+	_, resolved, err := ResolveReference(ref)
+	require.NoError(t, err)
+	assert.Equal(t, movedFrom.ID, resolved.ID)
 }
 
 func TestStorageImageDestinationCommitBuildahTemporaryName(t *testing.T) {
