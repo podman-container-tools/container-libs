@@ -3,6 +3,7 @@
 package rawfilelock
 
 import (
+	"errors"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -46,4 +47,18 @@ func unlockAndCloseHandle(fd fileHandle) {
 
 func closeHandle(fd fileHandle) {
 	unix.Close(int(fd))
+}
+
+func isPathCurrent(fd fileHandle, path string) (bool, error) {
+	var fdStat, pathStat unix.Stat_t
+	if err := unix.Fstat(int(fd), &fdStat); err != nil {
+		return false, err
+	}
+	if err := unix.Stat(path, &pathStat); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return false, nil
+		}
+		return false, err
+	}
+	return fdStat.Dev == pathStat.Dev && fdStat.Ino == pathStat.Ino, nil
 }
