@@ -517,7 +517,7 @@ func TestLockfileMixedConcurrent(t *testing.T) {
 			l.Lock()
 			tmp := c.Add(diff)
 			assert.True(t, tmp == diff, "counter should be %d but instead is %d", diff, tmp)
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(1 * time.Millisecond)
 			c.Add(-diff)
 			l.Unlock()
 		}
@@ -531,7 +531,7 @@ func TestLockfileMixedConcurrent(t *testing.T) {
 			l.RLock()
 			tmp := c.Add(1)
 			assert.True(t, tmp >= 1 && tmp < diff)
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(1 * time.Millisecond)
 			c.Add(-1)
 			l.Unlock()
 		}
