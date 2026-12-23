@@ -116,7 +116,11 @@ func (d *ociImageDestination) Close() error {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *ociImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (_ private.UploadedBlob, retErr error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -202,11 +206,11 @@ func (d *ociImageDestination) blobFileSyncAndRename(blobFile *os.File, blobDiges
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *ociImageDestination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if !impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
-		return false, private.ReusedBlob{}, nil
-	}
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
+	}
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) != "" {
+		return false, private.ReusedBlob{}, nil
 	}
 	blobPath, err := destBlobPath(d.ref, info.Digest, d.sharedBlobDir)
 	if err != nil {

@@ -809,15 +809,17 @@ func (ic *imageCopier) copyLayer(ctx context.Context, srcInfo types.BlobInfo, to
 		}
 
 		reused, reusedBlob, err := ic.c.dest.TryReusingBlobWithOptions(ctx, srcInfo, private.TryReusingBlobOptions{
-			Cache:                   ic.c.blobInfoCache,
-			CanSubstitute:           canSubstitute,
-			EmptyLayer:              emptyLayer,
-			LayerIndex:              &layerIndex,
-			SrcRef:                  srcRef,
-			PossibleManifestFormats: append([]string{ic.manifestConversionPlan.preferredMIMEType}, ic.manifestConversionPlan.otherMIMETypeCandidates...),
-			RequiredCompression:     requiredCompression,
-			OriginalCompression:     srcInfo.CompressionAlgorithm,
-			TOCDigest:               tocDigest,
+			Cache:                    ic.c.blobInfoCache,
+			Digests:                  ic.c.options.digestOptions,
+			CanSubstitute:            canSubstitute,
+			CannotChangeDigestReason: ic.cannotModifyManifestReason,
+			EmptyLayer:               emptyLayer,
+			LayerIndex:               &layerIndex,
+			SrcRef:                   srcRef,
+			PossibleManifestFormats:  append([]string{ic.manifestConversionPlan.preferredMIMEType}, ic.manifestConversionPlan.otherMIMETypeCandidates...),
+			RequiredCompression:      requiredCompression,
+			OriginalCompression:      srcInfo.CompressionAlgorithm,
+			TOCDigest:                tocDigest,
 		})
 		if err != nil {
 			return types.BlobInfo{}, "", fmt.Errorf("trying to reuse blob %s at destination: %w", srcInfo.Digest, err)

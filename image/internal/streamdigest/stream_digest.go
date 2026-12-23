@@ -5,16 +5,17 @@ import (
 	"io"
 	"os"
 
+	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/putblobdigest"
 	"go.podman.io/image/v5/internal/tmpdir"
 	"go.podman.io/image/v5/types"
 )
 
-// ComputeBlobInfo streams a blob to a temporary file and populates Digest and Size in inputInfo.
+// ComputeBlobInfo streams a blob to a temporary file and populates Digest and Size in inputInfo, using digestAlgorithm.
 // The temporary file is returned as an io.Reader along with a cleanup function.
 // It is the caller's responsibility to call the cleanup function, which closes and removes the temporary file.
 // If an error occurs, inputInfo is not modified.
-func ComputeBlobInfo(sys *types.SystemContext, stream io.Reader, inputInfo *types.BlobInfo) (io.Reader, func(), error) {
+func ComputeBlobInfo(sys *types.SystemContext, stream io.Reader, inputInfo *types.BlobInfo, digestAlgorithm digest.Algorithm) (io.Reader, func(), error) {
 	diskBlob, err := tmpdir.CreateBigFileTemp(sys, "stream-blob")
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating temporary on-disk layer: %w", err)
@@ -23,7 +24,7 @@ func ComputeBlobInfo(sys *types.SystemContext, stream io.Reader, inputInfo *type
 		diskBlob.Close()
 		os.Remove(diskBlob.Name())
 	}
-	digester, stream := putblobdigest.DigestIfCanonicalUnknown(stream, *inputInfo)
+	digester, stream := putblobdigest.DigestIfAlgorithmUnknown(stream, *inputInfo, digestAlgorithm)
 	written, err := io.Copy(diskBlob, stream)
 	if err != nil {
 		cleanup()
