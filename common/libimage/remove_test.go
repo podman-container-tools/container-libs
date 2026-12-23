@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/common/pkg/config"
 )
@@ -154,4 +155,35 @@ func TestRemoveImagesSpaceLimits(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.exists, exists, tc.img.ID())
 	}
+}
+
+func TestRemoveImageByDigestAfterNameMoved(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+
+	pulledImages, err := runtime.Pull(ctx, "dir:testdata/scratch-dir-5pec!@L", config.PullPolicyAlways, &PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, pulledImages, 1)
+	image := pulledImages[0]
+	require.NoError(t, runtime.store.SetNames(image.ID(), nil))
+	require.NoError(t, runtime.store.AddImageNameWithDigests(image.ID(), "quay.io/r:t", []digest.Digest{image.Digest()}))
+
+	newer, err := runtime.store.CreateImage("", nil, "", "", nil)
+	require.NoError(t, err)
+	require.NoError(t, runtime.store.AddNames(newer.ID, []string{"quay.io/r:t"}))
+
+	byDigest := []string{"quay.io/r@" + image.Digest().String()}
+	require.NoError(t, runtime.store.AddNames(image.ID(), []string{"quay.io/other:t"}))
+	_, rmErrors := runtime.RemoveImages(ctx, byDigest, &RemoveImagesOptions{Force: true})
+	require.Len(t, rmErrors, 1)
+	require.ErrorContains(t, rmErrors[0], "remove the image by its ID")
+	require.True(t, runtime.store.Exists(image.ID()))
+
+	require.NoError(t, runtime.store.RemoveNames(image.ID(), []string{"quay.io/other:t"}))
+	rmReports, rmErrors := runtime.RemoveImages(ctx, byDigest, nil)
+	require.Nil(t, rmErrors)
+	require.Len(t, rmReports, 1)
+	require.Equal(t, image.ID(), rmReports[0].ID)
+	require.True(t, rmReports[0].Removed)
+	require.True(t, runtime.store.Exists(newer.ID))
 }

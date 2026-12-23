@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/docker/reference"
@@ -196,5 +197,29 @@ func TestResolveReference(t *testing.T) {
 			assert.Equal(t, id, img.ID, c.input)
 			assert.Equal(t, storeSpec+c.expected, resolved.StringWithinTransport(), c.input)
 		}
+	}
+}
+
+func TestImageMatchesRepo(t *testing.T) {
+	digestA := digest.FromString("a")
+	digestB := digest.FromString("b")
+	image := &storage.Image{
+		Names:       []string{"quay.io/named:tag"},
+		NameDigests: map[string][]digest.Digest{"quay.io/moved:tag": {digestA}},
+	}
+	for _, c := range []struct {
+		ref      string
+		expected bool
+	}{
+		{"quay.io/named:other", true},
+		{"quay.io/named@" + digestB.String(), true},
+		{"quay.io/moved@" + digestA.String(), true},
+		{"quay.io/moved@" + digestB.String(), false},
+		{"quay.io/moved:tag", false},
+		{"quay.io/other@" + digestA.String(), false},
+	} {
+		ref, err := reference.ParseNormalizedNamed(c.ref)
+		require.NoError(t, err, c.ref)
+		assert.Equal(t, c.expected, imageMatchesRepo(image, ref), c.ref)
 	}
 }

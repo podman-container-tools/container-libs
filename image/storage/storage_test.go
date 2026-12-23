@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/opencontainers/go-digest"
+	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -763,4 +764,130 @@ func (u *unparsedImage) Manifest(context.Context) ([]byte, string, error) {
 
 func (u *unparsedImage) Signatures(context.Context) ([][]byte, error) {
 	return u.signatures, nil
+}
+
+type testInstance struct {
+	layer, config testBlob
+	manifest      []byte
+	digest        digest.Digest
+}
+
+// makeTestInstance uses configURL to get different manifests for the same image ID.
+func makeTestInstance(t *testing.T, layer, config testBlob, configURL string) testInstance {
+	manifestBytes, err := manifest.Schema2FromComponents(
+		manifest.Schema2Descriptor{MediaType: manifest.DockerV2Schema2ConfigMediaType, Size: config.compressedSize, Digest: config.compressedDigest, URLs: []string{configURL}},
+		[]manifest.Schema2Descriptor{{MediaType: manifest.DockerV2Schema2LayerMediaType, Size: layer.compressedSize, Digest: layer.compressedDigest}},
+	).Serialize()
+	require.NoError(t, err)
+	manifestDigest, err := imanifest.Digest(manifestBytes)
+	require.NoError(t, err)
+	return testInstance{layer: layer, config: config, manifest: manifestBytes, digest: manifestDigest}
+}
+
+func commitTestInstance(t *testing.T, store storage.Store, ref types.ImageReference, instance testInstance, toplevel []byte) *storage.Image {
+	cache := memory.New()
+	dest, err := ref.NewImageDestination(context.Background(), nil)
+	require.NoError(t, err)
+	defer dest.Close()
+	// The fallback without NoteOriginalOCIConfig does not work for a reference to a list digest.
+	err = dest.(private.ImageDestination).NoteOriginalOCIConfig(&imgspecv1.Image{
+		RootFS: imgspecv1.RootFS{Type: "layers", DiffIDs: []digest.Digest{instance.layer.uncompressedDigest}},
+	}, nil)
+	require.NoError(t, err)
+	_ = instance.layer.storeBlob(t, dest, cache, manifest.DockerV2Schema2LayerMediaType, false)
+	_ = instance.config.storeBlob(t, dest, cache, manifest.DockerV2Schema2ConfigMediaType, true)
+	err = dest.PutManifest(context.Background(), instance.manifest, nil)
+	require.NoError(t, err)
+	err = dest.Commit(context.Background(), &unparsedImage{manifestBytes: toplevel, manifestType: imanifest.GuessMIMEType(toplevel)})
+	require.NoError(t, err)
+	img, err := store.Image(ref.DockerReference().String())
+	require.NoError(t, err)
+	return img
+}
+
+func TestStorageImageDestinationCommitNameDigests(t *testing.T) {
+	ensureTestCanCreateImages(t)
+	store := newStore(t)
+
+	layer := makeLayer(t, archive.Gzip)
+	amd64Config, arm64Config := configForLayers(t, []testBlob{layer}), configForLayers(t, []testBlob{layer})
+	amd64 := makeTestInstance(t, layer, amd64Config, "first")
+	amd64Repushed := makeTestInstance(t, layer, amd64Config, "second")
+	arm64 := makeTestInstance(t, layer, arm64Config, "first")
+	descriptors := []manifest.Schema2ManifestDescriptor{}
+	for arch, instance := range map[string]testInstance{"amd64": amd64, "arm64": arm64} {
+		descriptors = append(descriptors, manifest.Schema2ManifestDescriptor{
+			Schema2Descriptor: manifest.Schema2Descriptor{MediaType: manifest.DockerV2Schema2MediaType, Size: int64(len(instance.manifest)), Digest: instance.digest},
+			Platform:          manifest.Schema2PlatformSpec{Architecture: arch, OS: "linux"},
+		})
+	}
+	list, err := manifest.Schema2ListFromComponents(descriptors).Serialize()
+	require.NoError(t, err)
+	listDigest, err := imanifest.Digest(list)
+	require.NoError(t, err)
+
+	// The order matters: the commits share one store.
+	images := []*storage.Image{}
+	for _, c := range []struct {
+		ref      string
+		instance testInstance
+		toplevel []byte
+		expected []digest.Digest
+	}{
+		{"plain:tag", amd64, amd64.manifest, []digest.Digest{amd64.digest}},
+		{"list:tag", amd64, list, []digest.Digest{amd64.digest, listDigest}},
+		{"list@" + listDigest.String(), amd64, list, []digest.Digest{amd64.digest, listDigest}},
+		{"plain:tag", amd64Repushed, amd64Repushed.manifest, []digest.Digest{amd64Repushed.digest}}, // Same image ID, new manifest
+		{"list:tag", arm64, list, []digest.Digest{arm64.digest, listDigest}},                        // The tag moves to another image
+	} {
+		ref, err := Transport.ParseReference(c.ref)
+		require.NoError(t, err)
+		img := commitTestInstance(t, store, ref, c.instance, c.toplevel)
+		assert.Equal(t, c.expected, img.NameDigests[ref.DockerReference().String()], c.ref)
+		images = append(images, img)
+	}
+
+	assert.Equal(t, images[0].ID, images[3].ID)
+	assert.Subset(t, images[3].Digests, []digest.Digest{amd64.digest, amd64Repushed.digest})
+
+	require.NotEqual(t, images[1].ID, images[4].ID)
+	movedFrom, err := store.Image(images[1].ID)
+	require.NoError(t, err)
+	assert.NotContains(t, movedFrom.Names, images[4].Names[0])
+	assert.Equal(t, []digest.Digest{amd64.digest, listDigest}, movedFrom.NameDigests[images[4].Names[0]])
+
+	ref, err := Transport.ParseReference("list@" + amd64.digest.String())
+	require.NoError(t, err)
+	require.NoError(t, store.RemoveNames(movedFrom.ID, movedFrom.Names))
+	_, resolved, err := ResolveReference(ref)
+	require.NoError(t, err)
+	assert.Equal(t, movedFrom.ID, resolved.ID)
+}
+
+func TestStorageImageDestinationCommitBuildahTemporaryName(t *testing.T) {
+	ensureTestCanCreateImages(t)
+	store := newStore(t)
+	layer := makeLayer(t, archive.Gzip)
+	instance := makeTestInstance(t, layer, configForLayers(t, []testBlob{layer}), "first")
+
+	randomID := strings.Repeat("0123456789abcdef", 4)
+	for _, c := range []struct {
+		name     string
+		recorded bool
+	}{
+		{randomID + "-tmp", false},
+		{"quay.io/repo/" + randomID + "-tmp", true},
+		{"app-tmp", true},
+	} {
+		ref, err := Transport.ParseReference(c.name)
+		require.NoError(t, err)
+		img := commitTestInstance(t, store, ref, instance, instance.manifest)
+		name := ref.DockerReference().String()
+		assert.Contains(t, img.Names, name)
+		if c.recorded {
+			assert.Contains(t, img.NameDigests, name)
+		} else {
+			assert.NotContains(t, img.NameDigests, name)
+		}
+	}
 }
