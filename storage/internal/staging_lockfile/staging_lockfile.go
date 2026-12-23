@@ -64,6 +64,18 @@ func tryAcquireLockForFile(path string) (*StagingLockFile, error) {
 		return nil, fmt.Errorf("failed to acquire lock on %q: %w", cleanPath, err)
 	}
 
+	// Another process may have locked, deleted and unlocked the file after we opened it. The lock we have just
+	// acquired is then on a deleted file and protects nothing: anyone else can create and lock cleanPath again.
+	current, err := rawfilelock.IsPathCurrent(fd, cleanPath)
+	if err != nil {
+		rawfilelock.UnlockAndCloseHandle(fd)
+		return nil, fmt.Errorf("checking that lock file %q still exists: %w", cleanPath, err)
+	}
+	if !current {
+		rawfilelock.UnlockAndCloseHandle(fd)
+		return nil, fmt.Errorf("failed to acquire lock on %q: file was deleted by another process", cleanPath)
+	}
+
 	lockFile := &StagingLockFile{
 		file: cleanPath,
 		fd:   fd,

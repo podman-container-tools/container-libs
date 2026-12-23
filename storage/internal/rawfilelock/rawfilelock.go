@@ -62,3 +62,9 @@ func UnlockAndCloseHandle(fd FileHandle) {
 func CloseHandle(fd FileHandle) {
 	closeHandle(fd)
 }
+
+// IsPathCurrent reports whether path still refers to the file opened as fd.
+// It returns false if the file was deleted, or replaced by another one, after OpenLock().
+func IsPathCurrent(fd FileHandle, path string) (bool, error) {
+	return isPathCurrent(fd, path)
+}

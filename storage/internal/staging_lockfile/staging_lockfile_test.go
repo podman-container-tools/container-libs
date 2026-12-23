@@ -166,3 +166,56 @@ func TestTryLockPathMultiProcess(t *testing.T) {
 
 	require.Len(t, stagingLockFiles, 0)
 }
+
+// subLockChurnMain creates locks in a shared directory while also trying to take over the locks
+// of other processes, the way stale lock recovery does. It fails if a lock it owns loses its file.
+func subLockChurnMain() {
+	dir := os.Args[1]
+	for range 500 {
+		l, name, err := CreateAndLock(dir, "churn-")
+		if err != nil {
+			fmt.Printf("creating lock: %v", err)
+			os.Exit(1)
+		}
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			fmt.Printf("lock is held but its file is gone: %v", err)
+			os.Exit(1)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			fmt.Printf("listing locks: %v", err)
+			os.Exit(1)
+		}
+		for _, e := range entries {
+			if stale, err := TryLockPath(filepath.Join(dir, e.Name())); err == nil {
+				if err := stale.UnlockAndDelete(); err != nil {
+					fmt.Printf("deleting stale lock: %v", err)
+					os.Exit(1)
+				}
+			}
+		}
+		if err := l.UnlockAndDelete(); err != nil {
+			fmt.Printf("deleting lock: %v", err)
+			os.Exit(1)
+		}
+	}
+}
+
+func init() {
+	reexec.Register("subLockChurn", subLockChurnMain)
+}
+
+func TestLockIsNotHeldOnDeletedFile(t *testing.T) {
+	dir := t.TempDir()
+	const n = 8
+	cmds := make([]*exec.Cmd, n)
+	outputs := make([]strings.Builder, n)
+	for i := range cmds {
+		cmds[i] = reexec.Command("subLockChurn", dir)
+		cmds[i].Stdout = &outputs[i]
+		require.NoError(t, cmds[i].Start())
+	}
+	for i, cmd := range cmds {
+		assert.NoError(t, cmd.Wait(), outputs[i].String())
+	}
+}

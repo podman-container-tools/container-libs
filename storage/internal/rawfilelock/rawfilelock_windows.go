@@ -46,3 +46,8 @@ func unlockAndCloseHandle(fd fileHandle) {
 func closeHandle(fd fileHandle) {
 	windows.Close(windows.Handle(fd))
 }
+
+// isPathCurrent is always true: Windows does not allow deleting a file while openHandle() has it open.
+func isPathCurrent(_ fileHandle, _ string) (bool, error) {
+	return true, nil
+}
