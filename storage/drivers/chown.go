@@ -62,7 +62,8 @@ func chownByMapsMain() {
 		}
 		return chowner.LChown(path, info, toHost, toContainer)
 	}
-	if err := pwalkdir.Walk(".", chown); err != nil {
+	walkErr := pwalkdir.Walk(".", chown)
+	if err := errors.Join(walkErr, chowner.restoreParentMtimes()); err != nil {
 		fmt.Fprintf(os.Stderr, "error during chown: %v", err)
 		os.Exit(1)
 	}
