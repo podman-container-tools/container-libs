@@ -3,6 +3,8 @@ package storage
 import (
 	"archive/tar"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,4 +139,51 @@ func TestImplicitDirectorySize(t *testing.T) {
 	payload, ok := nested.file["payload"]
 	require.True(t, ok)
 	assert.Equal(t, int64(7), payload.size)
+}
+
+func TestCompareFileInfoSymlinkPermissions(t *testing.T) {
+	// Tar headers often record symlink modes other than 0777; on Linux the
+	// on-disk mode from lstat is always 0777 because there is no lchmod.
+	fromTar := checkFileInfo{typeflag: tar.TypeSymlink, mode: 0o555}
+	fromDisk := checkFileInfo{typeflag: tar.TypeSymlink, mode: 0o777}
+
+	diff := compareFileInfo(fromTar, fromDisk, nil, checkIgnore{})
+	assert.Empty(t, diff, "symlink permission bits should not be treated as content modifications")
+
+	// Regular files must still report permission differences.
+	regA := checkFileInfo{typeflag: tar.TypeReg, mode: 0o644}
+	regB := checkFileInfo{typeflag: tar.TypeReg, mode: 0o755}
+	diff = compareFileInfo(regA, regB, nil, checkIgnore{})
+	assert.Contains(t, diff, "mode:")
+}
+
+// TestCompareCheckDirectorySymlinkHeaderMode reproduces the podman system check
+// false positive from issue #1416: a layer tar records a symlink with mode
+// 0555, extraction leaves the on-disk symlink at 0777, and the check must not
+// report the layer as modified.
+func TestCompareCheckDirectorySymlinkHeaderMode(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "target"), []byte("hello\n"), 0o644))
+	require.NoError(t, os.Symlink("target", filepath.Join(tmpDir, "link")))
+
+	expected := newCheckDirectoryDefaults()
+	expected.headers([]*tar.Header{
+		{Name: "target", Typeflag: tar.TypeReg, Mode: 0o644, Size: 6},
+		{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "target", Mode: 0o555},
+	})
+	actual, err := newCheckDirectoryFromDirectory(tmpDir)
+	require.NoError(t, err)
+
+	// Ignore ownership/timestamps so the assertion focuses on symlink mode:
+	// tar headers default to uid/gid 0 while the on-disk tree is owned by the test user.
+	diffs := compareCheckDirectory(expected, actual, nil, checkIgnore{
+		timestamps: true,
+		ownership:  true,
+	})
+	for _, d := range diffs {
+		assert.NotContains(t, d, "mode:", "unexpected mode difference in %q", d)
+		assert.False(t, strings.Contains(d, "link") && strings.Contains(d, "mode"),
+			"symlink header mode must not flag content modified: %s", d)
+	}
+	assert.Empty(t, diffs)
 }
