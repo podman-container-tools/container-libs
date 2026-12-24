@@ -40,6 +40,7 @@ type registryNamespace struct {
 	SigStore               string `yaml:"sigstore"`          // For compatibility, deprecated in favor of Lookaside.
 	SigStoreStaging        string `yaml:"sigstore-staging"`  // For compatibility, deprecated in favor of LookasideStaging.
 	UseSigstoreAttachments *bool  `yaml:"use-sigstore-attachments,omitempty"`
+	SHA256Only             *bool  `yaml:"sha256-only,omitempty"`
 }
 
 // lookasideStorageBase is an "opaque" type representing a lookaside Docker signature storage.
@@ -152,35 +153,52 @@ func builtinDefaultLookasideStorageDir(euid int) *url.URL {
 	return &url.URL{Scheme: "file", Path: defaultDockerDir}
 }
 
-// config.signatureTopLevel returns an URL string configured in config for ref, for write access if “write”.
-// (the top level of the storage, namespaced by repo.FullName etc.), or "" if nothing has been configured.
-func (config *registryConfiguration) signatureTopLevel(ref dockerReference, write bool) string {
+// findConfigSetting uses getSetting to find the setting (with settingDescription for debug logs)
+// in the right scope for ref.
+// Returns (true, value) if found, (false, _) otherwise.
+//
+// getSetting is called with a namespace configuration and should likewise return
+// (true, value) if a setting was found in the namespace, and (false, _) otherwise.
+func findConfigSetting[T any](config *registryConfiguration, ref dockerReference, settingDescription string, getSetting func(ns registryNamespace) (bool, T)) (bool, T) {
+	// This should be a method on config after we update to Go 1.27.
 	if config.Docker != nil {
 		// Look for a full match.
 		identity := ref.PolicyConfigurationIdentity()
 		if ns, ok := config.Docker[identity]; ok {
-			logrus.Debugf(` Lookaside configuration: using "docker" namespace %s`, identity)
-			if ret := ns.signatureTopLevel(write); ret != "" {
-				return ret
+			logrus.Debugf(` %s: using "docker" namespace %s`, settingDescription, identity)
+			if found, res := getSetting(ns); found {
+				return true, res
 			}
 		}
 
 		// Look for a match of the possible parent namespaces.
 		for _, name := range ref.PolicyConfigurationNamespaces() {
 			if ns, ok := config.Docker[name]; ok {
-				logrus.Debugf(` Lookaside configuration: using "docker" namespace %s`, name)
-				if ret := ns.signatureTopLevel(write); ret != "" {
-					return ret
+				logrus.Debugf(` %s: using "docker" namespace %s`, settingDescription, name)
+				if found, res := getSetting(ns); found {
+					return true, res
 				}
 			}
 		}
 	}
-	// Look for a default location
+	// Look for a default setting
 	if config.DefaultDocker != nil {
-		logrus.Debugf(` Lookaside configuration: using "default-docker" configuration`)
-		if ret := config.DefaultDocker.signatureTopLevel(write); ret != "" {
-			return ret
+		logrus.Debugf(` %s: using "default-docker" configuration`, settingDescription)
+		if found, res := getSetting(*config.DefaultDocker); found {
+			return true, res
 		}
+	}
+	var zeroValue T
+	return false, zeroValue
+}
+
+// config.signatureTopLevel returns an URL string configured in config for ref, for write access if “write”.
+// (the top level of the storage, namespaced by repo.FullName etc.), or "" if nothing has been configured.
+func (config *registryConfiguration) signatureTopLevel(ref dockerReference, write bool) string {
+	if found, ret := findConfigSetting(config, ref, "Lookaside configuration", func(ns registryNamespace) (bool, string) {
+		return ns.signatureTopLevel(write)
+	}); found {
+		return ret
 	}
 	return ""
 }
@@ -188,58 +206,57 @@ func (config *registryConfiguration) signatureTopLevel(ref dockerReference, writ
 // config.useSigstoreAttachments returns whether we should look for and write sigstore attachments.
 // for ref.
 func (config *registryConfiguration) useSigstoreAttachments(ref dockerReference) bool {
-	if config.Docker != nil {
-		// Look for a full match.
-		identity := ref.PolicyConfigurationIdentity()
-		if ns, ok := config.Docker[identity]; ok {
-			logrus.Debugf(` Sigstore attachments: using "docker" namespace %s`, identity)
-			if ns.UseSigstoreAttachments != nil {
-				return *ns.UseSigstoreAttachments
-			}
+	if found, ret := findConfigSetting(config, ref, "Sigstore attachments", func(ns registryNamespace) (bool, bool) {
+		if ns.UseSigstoreAttachments != nil {
+			return true, *ns.UseSigstoreAttachments
 		}
-
-		// Look for a match of the possible parent namespaces.
-		for _, name := range ref.PolicyConfigurationNamespaces() {
-			if ns, ok := config.Docker[name]; ok {
-				logrus.Debugf(` Sigstore attachments: using "docker" namespace %s`, name)
-				if ns.UseSigstoreAttachments != nil {
-					return *ns.UseSigstoreAttachments
-				}
-			}
-		}
-	}
-	// Look for a default location
-	if config.DefaultDocker != nil {
-		logrus.Debugf(` Sigstore attachments: using "default-docker" configuration`)
-		if config.DefaultDocker.UseSigstoreAttachments != nil {
-			return *config.DefaultDocker.UseSigstoreAttachments
-		}
+		return false, false
+	}); found {
+		return ret
 	}
 	return false
 }
 
-// ns.signatureTopLevel returns an URL string configured in ns for ref, for write access if “write”.
-// or "" if nothing has been configured.
-func (ns registryNamespace) signatureTopLevel(write bool) string {
+// config.sha256Only returns whether we should only write to the registry using SHA-256 digests
+// for ref.
+//
+// This is necessary because on blob upload, we can’t reliably detect a registry which silently
+// ignores the digest-algorithm query parameter; without this, users would need to manually
+// request a conversion to SHA-256 for every push of a non-SHA-256 image.
+func (config *registryConfiguration) sha256Only(ref dockerReference) bool {
+	if found, ret := findConfigSetting(config, ref, "SHA-256 only", func(ns registryNamespace) (bool, bool) {
+		if ns.SHA256Only != nil {
+			return true, *ns.SHA256Only
+		}
+		return false, false
+	}); found {
+		return ret
+	}
+	return false
+}
+
+// ns.signatureTopLevel returns (true, an URL string configured in ns for ref), for write access if “write”.
+// or (false, _) if nothing has been configured.
+func (ns registryNamespace) signatureTopLevel(write bool) (bool, string) {
 	if write {
 		if ns.LookasideStaging != "" {
 			logrus.Debugf(`  Using "lookaside-staging" %s`, ns.LookasideStaging)
-			return ns.LookasideStaging
+			return true, ns.LookasideStaging
 		}
 		if ns.SigStoreStaging != "" {
 			logrus.Debugf(`  Using "sigstore-staging" %s`, ns.SigStoreStaging)
-			return ns.SigStoreStaging
+			return true, ns.SigStoreStaging
 		}
 	}
 	if ns.Lookaside != "" {
 		logrus.Debugf(`  Using "lookaside" %s`, ns.Lookaside)
-		return ns.Lookaside
+		return true, ns.Lookaside
 	}
 	if ns.SigStore != "" {
 		logrus.Debugf(`  Using "sigstore" %s`, ns.SigStore)
-		return ns.SigStore
+		return true, ns.SigStore
 	}
-	return ""
+	return false, ""
 }
 
 // lookasideStorageURL returns an URL usable for accessing signature index in base with known manifestDigest.

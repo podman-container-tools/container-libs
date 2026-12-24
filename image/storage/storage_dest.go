@@ -232,7 +232,11 @@ func (s *storageImageDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.Ima
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlob MUST 1) fail, and 2) delete any data stored so far.
 func (s *storageImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, blobinfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -522,7 +526,14 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (s *storageImageDestination) TryReusingBlobWithOptions(ctx context.Context, blobinfo types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if !impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
+	}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(blobinfo, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	reused, info, err := s.tryReusingBlobAsPending(blobinfo.Digest, blobinfo.Size, &options)
@@ -1002,8 +1013,9 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 		// Use tryReusingBlobAsPending, not the top-level TryReusingBlobWithOptions, to prevent recursion via queueOrCommit.
 		has, _, err := s.tryReusingBlobAsPending(info.digest, size, &private.TryReusingBlobOptions{
-			Cache:         none.NoCache,
-			CanSubstitute: false,
+			Cache:                    none.NoCache,
+			CanSubstitute:            false,
+			CannotChangeDigestReason: "",
 		})
 		if err != nil {
 			return false, fmt.Errorf("checking for a layer based on blob %q: %w", info.digest.String(), err)

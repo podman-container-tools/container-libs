@@ -163,7 +163,11 @@ func (d *blobCacheDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.Image,
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *blobCacheDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -261,17 +265,13 @@ func (d *blobCacheDestination) PutBlobPartial(ctx context.Context, chunkAccessor
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if !impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
-		return false, private.ReusedBlob{}, nil
-	}
 	present, reusedInfo, err := d.destination.TryReusingBlobWithOptions(ctx, info, options)
 	if err != nil || present {
 		return present, reusedInfo, err
 	}
 
-	digestOptions, err := digests.CanonicalDefault().WithDefault(digest.Canonical) // FIXME: This is bad and redundant, but we ultimately want the choice to be provided by the caller; and this way it shows up on audit searches for digest.Canonical.
-	if err != nil {
-		return false, private.ReusedBlob{}, err
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) != "" {
+		return false, private.ReusedBlob{}, nil
 	}
 	blobPath, _, isConfig, err := d.reference.findBlob(info)
 	if err != nil {
@@ -282,11 +282,12 @@ func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, in
 		if err == nil {
 			defer f.Close()
 			uploadedInfo, err := d.destination.PutBlobWithOptions(ctx, f, info, private.PutBlobOptions{
-				Cache:      options.Cache,
-				IsConfig:   isConfig,
-				Digests:    digestOptions,
-				EmptyLayer: options.EmptyLayer,
-				LayerIndex: options.LayerIndex,
+				Cache:                    options.Cache,
+				IsConfig:                 isConfig,
+				CannotChangeDigestReason: options.CannotChangeDigestReason,
+				Digests:                  options.Digests,
+				EmptyLayer:               options.EmptyLayer,
+				LayerIndex:               options.LayerIndex,
 			})
 			if err != nil {
 				return false, private.ReusedBlob{}, err
