@@ -304,7 +304,7 @@ the user system_u, and the role system_r.
 
 **log_driver**=""
 
-Logging driver for the container. Currently available options are k8s-file, journald, none and passthrough, with json-file aliased to k8s-file for scripting compatibility.  The journald driver is used by default if the systemd journal is readable and writable.  Otherwise, the k8s-file driver is used.
+Logging driver for the container. Currently available options are k8s-file, journald, none, passthrough, and syslog, with json-file aliased to k8s-file for scripting compatibility.  The journald driver is used by default if the systemd journal is readable and writable.  Otherwise, the k8s-file driver is used.  The syslog driver requires conmon-v3.
 
 **log_path**=""
 
@@ -324,6 +324,32 @@ limit is never exceeded.
 **log_tag**=""
 
 Default format tag for container log messages. This is useful for creating a specific tag for container log messages. Container log messages default to using the truncated container ID as a tag.
+
+**syslog_address**=""
+
+Default address for the syslog log driver, equivalent to `--log-opt syslog-address`.
+For example, `udp://127.0.0.1:514` or `tcp://loghost.example.com:514`.
+An empty value leaves the driver default unchanged.
+An explicit `--log-opt syslog-address` overrides this setting.
+The value is used only when the effective log driver is syslog.
+
+**syslog_facility**=""
+
+Default facility for the syslog log driver, equivalent to `--log-opt syslog-facility`.
+For example, `local0`.
+An empty value leaves the driver default unchanged.
+An explicit `--log-opt syslog-facility` overrides this setting.
+The value is used only when the effective log driver is syslog.
+
+To send container logs to a remote syslog server, conmon-v3 must be used:
+
+```
+[containers]
+log_driver = "syslog"
+log_tag = "{{.Name}}"
+syslog_address = "udp://127.0.0.1:514"
+syslog_facility = "local0"
+```
 
 **mounts**=[]
 
