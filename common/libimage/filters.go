@@ -464,7 +464,7 @@ func filterContainers(value string, fn IsExternalContainerFunc) filterFunc {
 // filterDangling creates a dangling filter for matching the specified value.
 func filterDangling(ctx context.Context, value bool) filterFunc {
 	return func(img *Image, tree *layerTree) (bool, error) {
-		isDangling, err := img.isDangling(ctx, tree)
+		isDangling, err := img.isDangling(ctx, tree, nil)
 		if err != nil {
 			return false, err
 		}

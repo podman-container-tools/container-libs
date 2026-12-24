@@ -299,6 +299,11 @@ type Store interface {
 	// counted.
 	DeleteImageWithSize(id string, commit bool) (layers []string, size int64, err error)
 
+	// DeleteImageDryRun is like DeleteImageWithSize with commit set to false,
+	// except that the options describe what a real run would already have
+	// deleted, and the size is only measured if options.WithSize is set.
+	DeleteImageDryRun(id string, options *DeleteImageDryRunOptions) (layers []string, size int64, err error)
+
 	// DeleteContainer removes the specified container and its layer.  If
 	// there is no matching container, or if the container exists but its
 	// layer does not, an error will be returned.
@@ -2776,20 +2781,51 @@ func (s *store) DeleteLayer(id string) (retErr error) {
 	})
 }
 
+// DeleteImageDryRunOptions are the options for DeleteImageDryRun.  A
+// sequence of dry-run deletions reports what the same sequence of real
+// deletions would if each one passes what the earlier ones deleted.
+type DeleteImageDryRunOptions struct {
+	// WithSize also measures the size the deletion would free.
+	WithSize bool
+	// DeletedImages are treated as already deleted.
+	DeletedImages []string
+	// DeletedLayers are treated as already deleted.
+	DeletedLayers []string
+	// IgnoreContainers treats the containers using the image, or one of
+	// DeletedImages, as already deleted, as a caller removing them first
+	// would.
+	IgnoreContainers bool
+}
+
 func (s *store) DeleteImage(id string, commit bool) (layers []string, retErr error) {
-	layers, _, err := s.deleteImage(id, commit, false)
+	layers, _, err := s.deleteImage(id, commit, false, nil)
 	return layers, err
 }
 
 func (s *store) DeleteImageWithSize(id string, commit bool) (layers []string, size int64, retErr error) {
-	return s.deleteImage(id, commit, true)
+	return s.deleteImage(id, commit, true, nil)
+}
+
+func (s *store) DeleteImageDryRun(id string, options *DeleteImageDryRunOptions) (layers []string, size int64, retErr error) {
+	if options == nil {
+		options = &DeleteImageDryRunOptions{}
+	}
+	return s.deleteImage(id, false, options.WithSize, options)
 }
 
 // deleteImage implements DeleteImage, and computes the size of the removed
 // layers if withSize is set.  Measuring the layers here, rather than in a
 // separate call, keeps the size consistent with the removal: it is determined
-// while holding the lock that removes them.
-func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, size int64, retErr error) {
+// while holding the lock that removes them.  If dryRun is set, what it
+// describes is treated as already deleted.
+func (s *store) deleteImage(id string, commit, withSize bool, dryRun *DeleteImageDryRunOptions) (layers []string, size int64, retErr error) {
+	if dryRun == nil {
+		dryRun = &DeleteImageDryRunOptions{}
+	}
+	deletedImages := make(map[string]struct{}, len(dryRun.DeletedImages))
+	for _, deletedImage := range dryRun.DeletedImages {
+		deletedImages[deletedImage] = struct{}{}
+	}
 	layersToRemove := []string{}
 	var removedSize int64
 	cleanupFunctions := []tempdir.CleanupTempDirFunc{}
@@ -2830,7 +2866,12 @@ func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, 
 				return err
 			}
 			aContainerByImage := make(map[string]string)
+			var deletedContainerLayers []string
 			for _, container := range containers {
+				if _, imageDeleted := deletedImages[container.ImageID]; dryRun.IgnoreContainers && (container.ImageID == id || imageDeleted) {
+					deletedContainerLayers = append(deletedContainerLayers, container.LayerID)
+					continue
+				}
 				aContainerByImage[container.ImageID] = container.ID
 			}
 			if container, ok := aContainerByImage[id]; ok {
@@ -2850,7 +2891,7 @@ func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, 
 			}
 			otherImagesTopLayers := make(map[string]struct{})
 			for _, img := range images {
-				if img.ID != id {
+				if _, imageDeleted := deletedImages[img.ID]; img.ID != id && !imageDeleted {
 					otherImagesTopLayers[img.TopLayer] = struct{}{}
 					for _, layerID := range img.MappedTopLayers {
 						otherImagesTopLayers[layerID] = struct{}{}
@@ -2864,6 +2905,10 @@ func (s *store) deleteImage(id string, commit, withSize bool) (layers []string, 
 			}
 			layer := image.TopLayer
 			layersToRemoveMap := make(map[string]struct{})
+			// Already deleted layers no longer keep their parents in place.
+			for _, deletedLayer := range slices.Concat(dryRun.DeletedLayers, deletedContainerLayers) {
+				layersToRemoveMap[deletedLayer] = struct{}{}
+			}
 			layersToRemove = append(layersToRemove, image.MappedTopLayers...)
 			for _, mappedTopLayer := range image.MappedTopLayers {
 				layersToRemoveMap[mappedTopLayer] = struct{}{}

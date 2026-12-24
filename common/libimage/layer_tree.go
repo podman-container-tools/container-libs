@@ -23,10 +23,10 @@ type layerTree struct {
 	// emptyImages do not have any top-layer so we cannot create a
 	// *layerNode for them.
 	emptyImages []*Image
-	// manifestList keep track of images based on their digest.
-	// Library will use this map when checking if a image is dangling.
-	// If an image is used in a manifestList it is NOT dangling
-	manifestListDigests map[digest.Digest]struct{}
+	// manifestListsByDigest maps the digest of each image
+	// used in a manifest list to the IDs of the lists using it.
+	// An image used in a manifest list is NOT dangling.
+	manifestListsByDigest map[digest.Digest][]string
 }
 
 // node returns a layerNode for the specified layerID.
@@ -107,9 +107,9 @@ func (r *Runtime) newFreshLayerTree() (*layerTree, error) {
 // The caller is responsible for (layers, images) being consistent.
 func (r *Runtime) newLayerTreeFromData(images []*Image, layers []storage.Layer, generateManifestDigestList bool) (*layerTree, error) {
 	tree := layerTree{
-		nodes:               make(map[string]*layerNode),
-		ociCache:            make(map[string]*ociv1.Image),
-		manifestListDigests: make(map[digest.Digest]struct{}),
+		nodes:                 make(map[string]*layerNode),
+		ociCache:              make(map[string]*ociv1.Image),
+		manifestListsByDigest: make(map[digest.Digest][]string),
 	}
 
 	// First build a tree purely based on layer information.
@@ -152,7 +152,7 @@ func (r *Runtime) newLayerTreeFromData(images []*Image, layers []storage.Layer, 
 			}
 
 			for _, digest := range mlist.list.Instances() {
-				tree.manifestListDigests[digest] = struct{}{}
+				tree.manifestListsByDigest[digest] = append(tree.manifestListsByDigest[digest], img.ID())
 			}
 			continue
 		}

@@ -643,7 +643,7 @@ func (r *Runtime) ListImages(ctx context.Context, options *ListImagesOptions) ([
 	}
 
 	for i := range filtered {
-		isDangling, err := filtered[i].isDangling(ctx, tree)
+		isDangling, err := filtered[i].isDangling(ctx, tree, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -713,6 +713,11 @@ type RemoveImagesOptions struct {
 	// on the file system holding the graph root. Only applies when no names are
 	// passed to RemoveImages.
 	MinFreeSpace int64
+	// DryRun reports what RemoveImages would untag/remove (and any errors)
+	// without changing storage or emitting image events.
+	// With Force, DryRun skips RemoveContainerFunc and assumes it would
+	// succeed.
+	DryRun bool
 }
 
 // RemoveImages removes images specified by names.  If no names are specified,
@@ -829,6 +834,22 @@ func (r *Runtime) RemoveImages(ctx context.Context, names []string, options *Rem
 	rmMap := make(map[string]*RemoveImageReport)
 	orderedIDs := []string{}
 	visitedIDs := make(map[string]bool)
+	var tree *layerTree
+
+	if options.DryRun {
+		images, layers, err := r.getImagesAndLayers()
+		if err != nil {
+			appendError(err)
+			return nil, rmErrors
+		}
+
+		tree, err = r.newLayerTreeFromData(images, layers, true)
+		if err != nil {
+			appendError(err)
+			return nil, rmErrors
+		}
+	}
+
 	for _, id := range toDelete {
 		del, exists := deleteMap[id]
 		if !exists {
@@ -839,7 +860,7 @@ func (r *Runtime) RemoveImages(ctx context.Context, names []string, options *Rem
 			del.referencedBy = []string{""}
 		}
 		for _, ref := range del.referencedBy {
-			processedIDs, err := del.image.remove(ctx, rmMap, ref, options)
+			processedIDs, err := del.image.remove(ctx, rmMap, ref, tree, options)
 			if err != nil {
 				appendError(err)
 			}
