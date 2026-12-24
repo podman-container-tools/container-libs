@@ -157,3 +157,51 @@ func TestValidateAndConfigureMachineIgnoresKnownHosts(t *testing.T) {
 	require.Contains(t, cfg.HostKeyAlgorithms, ssh.CertAlgoED25519v01)
 	require.NotContains(t, cfg.HostKeyAlgorithms, ssh.KeyAlgoED25519)
 }
+
+func TestNewKnownHostsDBUnknownAlgorithmOnly(t *testing.T) {
+	// Regression test for podman#30558: a known_hosts file whose only entry
+	// uses an algorithm this build cannot parse must not fail. The blob is
+	// SSH wire format: length-prefixed algorithm name and dummy key.
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	line := "other.example.com ssh-mldsa44-ed25519 " +
+		"AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
+
+	db, err := newKnownHostsDB(path)
+	require.NoError(t, err)
+	require.Empty(t, db.HostKeyAlgorithms("example.com:22"))
+}
+
+func TestNewKnownHostsDBMissingFile(t *testing.T) {
+	_, err := newKnownHostsDB(filepath.Join(t.TempDir(), "known_hosts"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestNewKnownHostsDBMixedValidAndUnknownAlgorithm(t *testing.T) {
+	// A valid entry must still be honored when another entry uses an
+	// algorithm this build cannot parse.
+	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	hostPub, err := ssh.NewPublicKey(hostKey.Public())
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	contents := append([]byte("example.com "), ssh.MarshalAuthorizedKey(hostPub)...)
+	contents = append(contents, []byte("other.example.com ssh-mldsa44-ed25519 "+
+		"AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")...)
+	require.NoError(t, os.WriteFile(path, contents, 0o600))
+
+	db, err := newKnownHostsDB(path)
+	require.NoError(t, err)
+	require.Contains(t, db.HostKeyAlgorithms("example.com:22"), ssh.KeyAlgoED25519)
+	require.Empty(t, db.HostKeyAlgorithms("other.example.com:22"))
+}
+
+func TestNewKnownHostsDBEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+	db, err := newKnownHostsDB(path)
+	require.NoError(t, err)
+	require.Empty(t, db.HostKeyAlgorithms("example.com:22"))
+}
