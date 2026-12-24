@@ -9,13 +9,11 @@ import (
 
 	digest "github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/internal/imagedestination"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
-	"go.podman.io/image/v5/internal/tmpdir"
-	"go.podman.io/image/v5/oci/layout"
+	ocilayout "go.podman.io/image/v5/oci/layout"
 	"go.podman.io/image/v5/types"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/idtools"
@@ -25,37 +23,55 @@ type ociArchiveImageDestination struct {
 	impl.Compat
 
 	ref          ociArchiveReference
+	writer       *Writer // Should be closed if closeWriter
+	closeWriter  bool
 	unpackedDest private.ImageDestination
-	tempDir      string
 }
 
-// newImageDestination returns an ImageDestination for writing to an existing directory.
+// newImageDestination returns an ImageDestination for writing to an OCI archive.
 func newImageDestination(ctx context.Context, sys *types.SystemContext, ref ociArchiveReference) (private.ImageDestination, error) {
-	tempDir, err := tmpdir.MkDirBigFileTemp(sys, "oci")
-	if err != nil {
-		return nil, fmt.Errorf("creating temp directory: %w", err)
+	if ref.sourceIndex != -1 {
+		return nil, fmt.Errorf("destination reference must not contain a manifest index @%d", ref.sourceIndex)
+	}
+	var (
+		writer      *Writer
+		closeWriter bool
+		err         error
+	)
+	if ref.archiveWriter != nil {
+		if ref.archiveWriter.isClosed() {
+			return nil, errWriterClosed
+		}
+		writer = ref.archiveWriter
+		closeWriter = false
+	} else {
+		writer, err = NewWriter(sys, ref.resolvedFile)
+		if err != nil {
+			return nil, err
+		}
+		closeWriter = true
 	}
 	succeeded := false
 	defer func() {
-		if !succeeded {
-			os.RemoveAll(tempDir)
+		if !succeeded && closeWriter {
+			_ = writer.Abort()
 		}
 	}()
 
-	unpackedRef, err := layout.NewReference(tempDir, ref.image)
+	layoutRef, err := ocilayout.NewReference(writer.tempDir, ref.image)
 	if err != nil {
 		return nil, err
 	}
-	unpackedDest, err := unpackedRef.NewImageDestination(ctx, sys)
+	dst, err := layoutRef.NewImageDestination(ctx, sys)
 	if err != nil {
 		return nil, err
 	}
-
 	succeeded = true
 	d := &ociArchiveImageDestination{
 		ref:          ref,
-		unpackedDest: imagedestination.FromPublic(unpackedDest),
-		tempDir:      tempDir,
+		writer:       writer,
+		closeWriter:  closeWriter,
+		unpackedDest: imagedestination.FromPublic(dst),
 	}
 	d.Compat = impl.AddCompat(d)
 	return d, nil
@@ -66,14 +82,22 @@ func (d *ociArchiveImageDestination) Reference() types.ImageReference {
 	return d.ref
 }
 
-// Close removes resources associated with an initialized ImageDestination, if any
-// Close deletes the temp directory of the oci-archive image
+// Close removes resources associated with an initialized ImageDestination, if any.
+// If the destination owns its own Writer and has not been finalized via
+// CommitWithOptions, Close aborts the writer and cleans up the staging directory
+// without writing the archive.
 func (d *ociArchiveImageDestination) Close() error {
-	defer func() {
-		err := os.RemoveAll(d.tempDir)
-		logrus.Debugf("Error deleting temporary directory: %v", err)
-	}()
-	return d.unpackedDest.Close()
+	var retErr error
+	if err := d.unpackedDest.Close(); err != nil {
+		retErr = err
+	}
+	if d.closeWriter {
+		if err := d.writer.Abort(); err != nil && retErr == nil {
+			retErr = err
+		}
+		d.closeWriter = false
+	}
+	return retErr
 }
 
 func (d *ociArchiveImageDestination) SupportedManifestMIMETypes() []string {
@@ -133,6 +157,9 @@ func (d *ociArchiveImageDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *ociArchiveImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
+	if d.writer.isClosed() {
+		return private.UploadedBlob{}, errWriterClosed
+	}
 	return d.unpackedDest.PutBlobWithOptions(ctx, stream, inputInfo, options)
 }
 
@@ -143,6 +170,9 @@ func (d *ociArchiveImageDestination) PutBlobWithOptions(ctx context.Context, str
 // If the call fails with ErrFallbackToOrdinaryLayerDownload, the caller can fall back to PutBlobWithOptions.
 // The fallback _must not_ be done otherwise.
 func (d *ociArchiveImageDestination) PutBlobPartial(ctx context.Context, chunkAccessor private.BlobChunkAccessor, srcInfo types.BlobInfo, options private.PutBlobPartialOptions) (private.UploadedBlob, error) {
+	if d.writer.isClosed() {
+		return private.UploadedBlob{}, errWriterClosed
+	}
 	return d.unpackedDest.PutBlobPartial(ctx, chunkAccessor, srcInfo, options)
 }
 
@@ -161,6 +191,9 @@ func (d *ociArchiveImageDestination) TryReusingBlobWithOptions(ctx context.Conte
 // It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
 // by `manifest.Digest()`.
 func (d *ociArchiveImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
+	if d.writer.isClosed() {
+		return errWriterClosed
+	}
 	return d.unpackedDest.PutManifest(ctx, m, instanceDigest)
 }
 
@@ -177,11 +210,25 @@ func (d *ociArchiveImageDestination) PutSignaturesWithFormat(ctx context.Context
 // - Uploaded data MAY be visible to others before CommitWithOptions() is called
 // - Uploaded data MAY be removed or MAY remain around if Close() is called without CommitWithOptions() (i.e. rollback is allowed but not guaranteed)
 func (d *ociArchiveImageDestination) CommitWithOptions(ctx context.Context, options private.CommitOptions) error {
+	if d.writer.isClosed() {
+		return errWriterClosed
+	}
 	if err := d.unpackedDest.CommitWithOptions(ctx, options); err != nil {
 		return fmt.Errorf("storing image %q: %w", d.ref.image, err)
 	}
 
-	return tarDirectory(d.tempDir, d.ref.resolvedFile, options.Timestamp)
+	if err := d.writer.imageCommitted(options.Timestamp); err != nil {
+		return err
+	}
+	if d.closeWriter {
+		// In single-image destinations, finalize the archive here so write errors are
+		// returned from CommitWithOptions rather than potentially ignored in Close().
+		err := d.writer.Close()
+		d.closeWriter = false
+		return err
+	}
+
+	return nil
 }
 
 // tar converts the directory at src and saves it to dst
