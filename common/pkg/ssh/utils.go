@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,26 @@ import (
 )
 
 const sshdPort = 22
+
+// addConnectionToFarm adds the named connection to the given farm, creating the
+// farm if it does not exist yet.  The first farm created becomes the default.
+// A connection already in the farm is not added again.
+func addConnectionToFarm(cfg *config.ConnectionsFile, farm, name string) {
+	if farm == "" {
+		return
+	}
+	if len(cfg.Farm.List) == 0 {
+		cfg.Farm.Default = farm
+	}
+	connections, ok := cfg.Farm.List[farm]
+	if !ok {
+		cfg.Farm.List[farm] = []string{name}
+		return
+	}
+	if !slices.Contains(connections, name) {
+		cfg.Farm.List[farm] = append(connections, name)
+	}
+}
 
 func Validate(user *url.Userinfo, path string, port int, identity string) (*config.Destination, *url.URL, error) {
 	// url.Parse NEEDS ssh://, if this ever fails or returns some nonsense, that is why.

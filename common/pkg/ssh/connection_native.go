@@ -87,16 +87,7 @@ func nativeConnectionCreate(options ConnectionCreateOptions) error {
 		}
 
 		// Create or update an existing farm with the connection being added
-		if options.Farm != "" {
-			if len(cfg.Farm.List) == 0 {
-				cfg.Farm.Default = options.Farm
-			}
-			if val, ok := cfg.Farm.List[options.Farm]; ok {
-				cfg.Farm.List[options.Farm] = append(val, options.Name)
-			} else {
-				cfg.Farm.List[options.Farm] = []string{options.Name}
-			}
-		}
+		addConnectionToFarm(cfg, options.Farm, options.Name)
 		return nil
 	})
 }
