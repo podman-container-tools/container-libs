@@ -204,46 +204,28 @@ func (i *Image) IsDangling(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return i.isDangling(ctx, tree)
+	return i.isDangling(ctx, tree, nil)
 }
 
 // isDangling returns true if the image is dangling, that is an untagged image
-// without children and not used in a manifest list.  If tree is nil, it will created for this invocation only.
-func (i *Image) isDangling(ctx context.Context, tree *layerTree) (bool, error) {
+// without children and not used in a manifest list.
+func (i *Image) isDangling(ctx context.Context, tree *layerTree, rmMap map[string]*RemoveImageReport) (bool, error) {
 	if len(i.Names()) > 0 {
 		return false, nil
 	}
-	children, err := i.getChildren(ctx, false, tree)
+	hasChildren, err := i.hasRemainingChildren(ctx, rmMap, tree)
 	if err != nil {
 		return false, err
 	}
-	_, usedInManfiestList := tree.manifestListDigests[i.Digest()]
-	return (len(children) == 0 && !usedInManfiestList), nil
-}
-
-// isDanglingDryRunCheck is an alternative to isDangling in a dry run,
-// it creates a layerTree without the images the dry run already removed.
-func (i *Image) isDanglingDryRunCheck(ctx context.Context, rmMap map[string]*RemoveImageReport) (bool, error) {
-	if len(i.Names()) > 0 {
+	if hasChildren {
 		return false, nil
 	}
-
-	images, layers, err := i.runtime.getImagesAndLayers()
-	if err != nil {
-		return false, err
+	for _, manifestListID := range tree.manifestListsByDigest[i.Digest()] {
+		if report, ok := rmMap[manifestListID]; !ok || !report.goneFromLayerTree {
+			return false, nil
+		}
 	}
-
-	images = slices.DeleteFunc(images, func(img *Image) bool {
-		report, ok := rmMap[img.ID()]
-		return ok && report.goneFromLayerTree
-	})
-
-	tree, err := i.runtime.newLayerTreeFromData(images, layers, true)
-	if err != nil {
-		return false, err
-	}
-
-	return i.isDangling(ctx, tree)
+	return true, nil
 }
 
 // IsIntermediate returns true if the image is an intermediate image, that is
@@ -316,8 +298,8 @@ func (i *Image) HasChildren(ctx context.Context) (bool, error) {
 }
 
 // hasRemainingChildren returns whether the image has any child not marked goneFromLayerTree in rmMap.
-func (i *Image) hasRemainingChildren(ctx context.Context, rmMap map[string]*RemoveImageReport) (bool, error) {
-	children, err := i.getChildren(ctx, false, nil)
+func (i *Image) hasRemainingChildren(ctx context.Context, rmMap map[string]*RemoveImageReport, tree *layerTree) (bool, error) {
+	children, err := i.getChildren(ctx, false, tree)
 	if err != nil {
 		return false, err
 	}
@@ -477,9 +459,9 @@ type RemoveImageReport struct {
 //
 // This function is internal.  Users of libimage should always use
 // `(*Runtime).RemoveImages()`.
-func (i *Image) remove(ctx context.Context, rmMap map[string]*RemoveImageReport, referencedBy string, options *RemoveImagesOptions) ([]string, error) {
+func (i *Image) remove(ctx context.Context, rmMap map[string]*RemoveImageReport, referencedBy string, tree *layerTree, options *RemoveImagesOptions) ([]string, error) {
 	processedIDs := []string{}
-	return i.removeRecursive(ctx, rmMap, processedIDs, referencedBy, options)
+	return i.removeRecursive(ctx, rmMap, processedIDs, referencedBy, tree, options)
 }
 
 // remainingNames returns the image's names minus those already untagged
@@ -502,7 +484,7 @@ func (i *Image) remainingNames(report *RemoveImageReport) []string {
 	return names
 }
 
-func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveImageReport, processedIDs []string, referencedBy string, options *RemoveImagesOptions) ([]string, error) {
+func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveImageReport, processedIDs []string, referencedBy string, tree *layerTree, options *RemoveImagesOptions) ([]string, error) {
 	// If referencedBy is empty, the image is considered to be removed via
 	// `image remove --all` which alters the logic below.
 
@@ -617,7 +599,7 @@ func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveIma
 	var err error
 
 	if options.DryRun {
-		hasChildren, err = i.hasRemainingChildren(ctx, rmMap)
+		hasChildren, err = i.hasRemainingChildren(ctx, rmMap, tree)
 	} else {
 		hasChildren, err = i.HasChildren(ctx)
 	}
@@ -630,7 +612,13 @@ func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveIma
 
 	// If there's a dangling parent that no other image depends on, remove
 	// it recursively.
-	parent, err := i.Parent(ctx)
+	var parent *Image
+
+	if options.DryRun {
+		parent, err = i.parent(ctx, tree)
+	} else {
+		parent, err = i.Parent(ctx)
+	}
 	if err != nil {
 		// We must be tolerant toward corrupted images.
 		// See containers/podman commit fd9dd7065d44.
@@ -711,7 +699,7 @@ func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveIma
 	var danglingParent bool
 
 	if options.DryRun {
-		danglingParent, err = parent.isDanglingDryRunCheck(ctx, rmMap)
+		danglingParent, err = parent.isDangling(ctx, tree, rmMap)
 		if err != nil {
 			logrus.Warnf("Failed to determine if an image is a parent: %v, ignoring the error", err)
 			danglingParent = false
@@ -733,7 +721,7 @@ func (i *Image) removeRecursive(ctx context.Context, rmMap map[string]*RemoveIma
 	}
 
 	// Recurse into removing the parent.
-	return parent.removeRecursive(ctx, rmMap, processedIDs, "", options)
+	return parent.removeRecursive(ctx, rmMap, processedIDs, "", tree, options)
 }
 
 var errTagDigest = errors.New("tag by digest not supported")
