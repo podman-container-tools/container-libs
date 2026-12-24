@@ -518,7 +518,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	convertedJSON, err = res.serialize()
 	require.NoError(t, err)
 	// Layers have been updated as expected
-	originalSrc := newSchema2ImageSource(t, "httpd:latest")
+	originalSrc := newSchema2ImageSource(t, "schema2-config.json", "httpd:latest")
 	s2Manifest, err := manifestSchema2FromManifest(originalSrc, convertedJSON)
 	require.NoError(t, err)
 	assert.Equal(t, []types.BlobInfo{
@@ -626,7 +626,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	convertedJSON, err = res.serialize()
 	require.NoError(t, err)
 	// Layers have been updated as expected
-	originalSrc := newSchema2ImageSource(t, "httpd:latest")
+	originalSrc := newSchema2ImageSource(t, "schema2-config.json", "httpd:latest")
 	ociManifest, err := manifestOCI1FromManifest(originalSrc, convertedJSON)
 	require.NoError(t, err)
 	assert.Equal(t, []types.BlobInfo{
