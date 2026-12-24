@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"archive/tar"
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -627,5 +629,159 @@ func TestStoreDelete(t *testing.T) {
 	_, err = store.Shutdown(true)
 	require.Nil(t, err)
 
+	store.Free()
+}
+
+// assertOnlyLayerMatches asserts that a layer lookup returned exactly one layer
+// with the expected ID, and returns it for further assertions.
+func assertOnlyLayerMatches(t *testing.T, layers []Layer, err error, expectedID string) Layer {
+	t.Helper()
+	require.NoError(t, err)
+	require.Len(t, layers, 1)
+	require.Equal(t, expectedID, layers[0].ID)
+	return layers[0]
+}
+
+func TestLayerParentDigest(t *testing.T) {
+	store := newTestStore(t, StoreOptions{})
+	defer func() {
+		_, _ = store.Shutdown(false)
+	}()
+
+	rootDiffID := digest.Canonical.FromString("root contents")
+	root, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{UncompressedDigest: rootDiffID}, nil)
+	require.NoError(t, err)
+
+	layers, err := store.LayersByParentAndUncompressedDigest("", rootDiffID)
+	layer := assertOnlyLayerMatches(t, layers, err, root.ID)
+	assert.Equal(t, rootDiffID, layer.UncompressedDigest)
+
+	childDiffID := digest.Canonical.FromString("child contents")
+	child, _, err := store.PutLayer("", root.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
+	require.NoError(t, err)
+
+	// The same digest under a different parent is a separate record.
+	otherParent, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	require.NoError(t, err)
+	other, _, err := store.PutLayer("", otherParent.ID, nil, "", false, &LayerOptions{UncompressedDigest: childDiffID}, nil)
+	require.NoError(t, err)
+
+	layers, err = store.LayersByParentAndUncompressedDigest(root.ID, childDiffID)
+	assertOnlyLayerMatches(t, layers, err, child.ID)
+
+	layers, err = store.LayersByParentAndUncompressedDigest(otherParent.ID, childDiffID)
+	assertOnlyLayerMatches(t, layers, err, other.ID)
+
+	// TOC and uncompressed digests are distinct lookup keys.
+	tocDigest := digest.Canonical.FromString("toc contents")
+	tocLayer, _, err := store.PutLayer("", "", nil, "", false, &LayerOptions{TOCDigest: tocDigest}, nil)
+	require.NoError(t, err)
+	layers, err = store.LayersByParentAndTOCDigest("", tocDigest)
+	assertOnlyLayerMatches(t, layers, err, tocLayer.ID)
+	_, err = store.LayersByParentAndUncompressedDigest("", tocDigest)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// A layer created without a digest is not found.
+	anonymous, _, err := store.PutLayer("", "", nil, "", false, nil, nil)
+	require.NoError(t, err)
+	_, err = store.LayersByParentAndUncompressedDigest("", digest.Canonical.FromString("missing"))
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// A digest learned while applying a diff is indexed.
+	makeTar := func(content string) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: "file", Mode: 0o644, Size: int64(len(content))}))
+		_, err := tw.Write([]byte(content))
+		require.NoError(t, err)
+		require.NoError(t, tw.Close())
+		return buf.Bytes()
+	}
+	_, err = store.ApplyDiff(anonymous.ID, bytes.NewReader(makeTar("first")))
+	require.NoError(t, err)
+	updated, err := store.Layer(anonymous.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, updated.UncompressedDigest)
+	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
+	assertOnlyLayerMatches(t, layers, err, anonymous.ID)
+
+	// A changed digest removes the old index entry and adds the new one.
+	oldDigest := updated.UncompressedDigest
+	_, err = store.ApplyDiff(anonymous.ID, bytes.NewReader(makeTar("second")))
+	require.NoError(t, err)
+	updated, err = store.Layer(anonymous.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, oldDigest, updated.UncompressedDigest)
+	_, err = store.LayersByParentAndUncompressedDigest("", oldDigest)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+	layers, err = store.LayersByParentAndUncompressedDigest("", updated.UncompressedDigest)
+	assertOnlyLayerMatches(t, layers, err, anonymous.ID)
+
+	// Deleting a record removes it from the index.
+	require.NoError(t, store.DeleteLayer(child.ID))
+	_, err = store.LayersByParentAndUncompressedDigest(root.ID, childDiffID)
+	assert.ErrorIs(t, err, ErrLayerUnknown)
+
+	// Reopen the store to exercise loading the indexes from layers.json.
+	graphRoot, runRoot, driver := store.GraphRoot(), store.RunRoot(), store.GraphDriverName()
+	uidMap, gidMap := store.UIDMap(), store.GIDMap()
+	_, err = store.Shutdown(false)
+	require.NoError(t, err)
+	store, err = GetStore(StoreOptions{
+		GraphRoot:          graphRoot,
+		RunRoot:            runRoot,
+		GraphDriverName:    driver,
+		GraphDriverOptions: []string{},
+		UIDMap:             uidMap,
+		GIDMap:             gidMap,
+	})
+	require.NoError(t, err)
+
+	layers, err = store.LayersByParentAndUncompressedDigest("", rootDiffID)
+	assertOnlyLayerMatches(t, layers, err, root.ID)
+}
+
+func TestCreateImagePullUpByMatchingDigest(t *testing.T) {
+	roRoot := t.TempDir()
+	matchingDigest := digest.Canonical.FromString("image contents")
+	legacyDigest := digest.Canonical.FromString("legacy image contents")
+	legacyID := legacyDigest.Encoded()
+
+	// Populate a read-only image store by hand.
+	roImagesDir := filepath.Join(roRoot, "vfs-images")
+	require.NoError(t, os.MkdirAll(roImagesDir, 0o700))
+	roImages := []Image{
+		{ID: "ro-image", MatchingDigest: matchingDigest, Names: []string{"ro-name"}},
+		{ID: legacyID},
+	}
+	data, err := json.Marshal(&roImages)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(roImagesDir, "images.json"), data, 0o600))
+
+	store := newTestStore(t, StoreOptions{
+		GraphDriverOptions: []string{"vfs.imagestore=" + roRoot},
+	})
+
+	// The record is copied up under the existing ID, not under a random one.
+	pulledUp, err := store.CreateImage("", nil, "", "", &ImageOptions{MatchingDigest: matchingDigest})
+	require.NoError(t, err)
+	require.Equal(t, "ro-image", pulledUp.ID)
+	require.Equal(t, matchingDigest, pulledUp.MatchingDigest)
+	stored, err := store.Image(pulledUp.ID)
+	require.NoError(t, err)
+	require.Contains(t, stored.Names, "ro-name")
+	found, err := store.ImageByMatchingDigest(matchingDigest)
+	require.NoError(t, err)
+	require.Equal(t, "ro-image", found.ID)
+
+	// Images created by older versions are found by their legacy ID, which is
+	// the encoded matching digest.
+	pulledUp, err = store.CreateImage("", nil, "", "", &ImageOptions{MatchingDigest: legacyDigest})
+	require.NoError(t, err)
+	require.Equal(t, legacyID, pulledUp.ID)
+	require.Equal(t, legacyDigest, pulledUp.MatchingDigest)
+
+	_, err = store.Shutdown(false)
+	require.NoError(t, err)
 	store.Free()
 }

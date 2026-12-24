@@ -8,12 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLayerID(t *testing.T) {
+func TestLegacyChainID(t *testing.T) {
 	blobDigest, err := digest.Parse("sha256:0000000000000000000000000000000000000000000000000000000000000000")
 	require.NoError(t, err)
 
 	for _, c := range []struct {
 		parentID        string
+		parentIsChainID bool
 		identifiedByTOC bool
 		diffID          string
 		tocDigest       string
@@ -49,6 +50,7 @@ func TestLayerID(t *testing.T) {
 		},
 		{
 			parentID:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			parentIsChainID: true,
 			identifiedByTOC: false,
 			diffID:          "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			tocDigest:       "",
@@ -56,6 +58,7 @@ func TestLayerID(t *testing.T) {
 		},
 		{
 			parentID:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			parentIsChainID: true,
 			identifiedByTOC: false,
 			diffID:          "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			tocDigest:       "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -63,6 +66,7 @@ func TestLayerID(t *testing.T) {
 		},
 		{
 			parentID:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			parentIsChainID: true,
 			identifiedByTOC: true,
 			diffID:          "",
 			tocDigest:       "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -70,10 +74,19 @@ func TestLayerID(t *testing.T) {
 		},
 		{
 			parentID:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			parentIsChainID: true,
 			identifiedByTOC: true,
 			diffID:          "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			tocDigest:       "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 			expected:        "468becc3d25ee862f81fd728d229a2b2487cfc9b3e6cf3a4d0af8c3fdde0e7a9",
+		},
+		{
+			parentID:        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			parentIsChainID: false,
+			identifiedByTOC: false,
+			diffID:          "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			tocDigest:       "",
+			expected:        "",
 		},
 	} {
 		var diffID, tocDigest digest.Digest
@@ -86,7 +99,7 @@ func TestLayerID(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		res := layerID(c.parentID, trustedLayerIdentityData{
+		res := legacyChainID(c.parentID, c.parentIsChainID, trustedLayerIdentityData{
 			layerIdentifiedByTOC: c.identifiedByTOC,
 			diffID:               diffID,
 			tocDigest:            tocDigest,
@@ -94,7 +107,7 @@ func TestLayerID(t *testing.T) {
 		})
 		assert.Equal(t, c.expected, res)
 		// blobDigest does not affect the layer ID
-		res = layerID(c.parentID, trustedLayerIdentityData{
+		res = legacyChainID(c.parentID, c.parentIsChainID, trustedLayerIdentityData{
 			layerIdentifiedByTOC: c.identifiedByTOC,
 			diffID:               diffID,
 			tocDigest:            tocDigest,
