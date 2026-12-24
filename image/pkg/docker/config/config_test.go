@@ -1,8 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,31 +43,32 @@ func TestGetPathToAuth(t *testing.T) {
 		expected              string
 		legacyFormat          bool
 		expectedUserSpecified bool
+		expectedLinuxPerUID   bool
 	}{
 		// Default paths
-		{&types.SystemContext{}, linux, "", "/run/containers/" + uid + "/auth.json", false, false},
-		{&types.SystemContext{}, darwin, "", darwinDefault, false, false},
-		{&types.SystemContext{}, freebsd, "", darwinDefault, false, false},
-		{nil, linux, "", "/run/containers/" + uid + "/auth.json", false, false},
-		{nil, darwin, "", darwinDefault, false, false},
-		{nil, freebsd, "", darwinDefault, false, false},
+		{&types.SystemContext{}, linux, "", "/run/containers/" + uid + "/auth.json", false, false, true},
+		{&types.SystemContext{}, darwin, "", darwinDefault, false, false, false},
+		{&types.SystemContext{}, freebsd, "", darwinDefault, false, false, false},
+		{nil, linux, "", "/run/containers/" + uid + "/auth.json", false, false, true},
+		{nil, darwin, "", darwinDefault, false, false, false},
+		{nil, freebsd, "", darwinDefault, false, false, false},
 		// SystemContext overrides
-		{&types.SystemContext{AuthFilePath: "/absolute/path"}, linux, "", "/absolute/path", false, true},
-		{&types.SystemContext{AuthFilePath: "/absolute/path"}, darwin, "", "/absolute/path", false, true},
-		{&types.SystemContext{AuthFilePath: "/absolute/path"}, freebsd, "", "/absolute/path", false, true},
-		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, linux, "", "/absolute/path", true, true},
-		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, darwin, "", "/absolute/path", true, true},
-		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, freebsd, "", "/absolute/path", true, true},
-		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, linux, "", "/prefix/run/containers/" + uid + "/auth.json", false, false},
-		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, darwin, "", darwinDefault, false, false},
-		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, freebsd, "", darwinDefault, false, false},
+		{&types.SystemContext{AuthFilePath: "/absolute/path"}, linux, "", "/absolute/path", false, true, false},
+		{&types.SystemContext{AuthFilePath: "/absolute/path"}, darwin, "", "/absolute/path", false, true, false},
+		{&types.SystemContext{AuthFilePath: "/absolute/path"}, freebsd, "", "/absolute/path", false, true, false},
+		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, linux, "", "/absolute/path", true, true, false},
+		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, darwin, "", "/absolute/path", true, true, false},
+		{&types.SystemContext{LegacyFormatAuthFilePath: "/absolute/path"}, freebsd, "", "/absolute/path", true, true, false},
+		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, linux, "", "/prefix/run/containers/" + uid + "/auth.json", false, false, true},
+		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, darwin, "", darwinDefault, false, false, false},
+		{&types.SystemContext{RootForImplicitAbsolutePaths: "/prefix"}, freebsd, "", darwinDefault, false, false, false},
 		// XDG_RUNTIME_DIR defined
-		{nil, linux, tmpDir, tmpDir + "/containers/auth.json", false, false},
-		{nil, darwin, tmpDir, darwinDefault, false, false},
-		{nil, freebsd, tmpDir, darwinDefault, false, false},
-		{nil, linux, tmpDir + "/thisdoesnotexist", "", false, false},
-		{nil, darwin, tmpDir + "/thisdoesnotexist", darwinDefault, false, false},
-		{nil, freebsd, tmpDir + "/thisdoesnotexist", darwinDefault, false, false},
+		{nil, linux, tmpDir, tmpDir + "/containers/auth.json", false, false, false},
+		{nil, darwin, tmpDir, darwinDefault, false, false, false},
+		{nil, freebsd, tmpDir, darwinDefault, false, false, false},
+		{nil, linux, tmpDir + "/thisdoesnotexist", "", false, false, false},
+		{nil, darwin, tmpDir + "/thisdoesnotexist", darwinDefault, false, false, false},
+		{nil, freebsd, tmpDir + "/thisdoesnotexist", darwinDefault, false, false, false},
 	} {
 		t.Run(fmt.Sprintf("%d", caseIndex), func(t *testing.T) {
 			// Always use t.Setenv() to ensure XDG_RUNTIME_DIR is restored to the original value after the test.
@@ -79,7 +83,11 @@ func TestGetPathToAuth(t *testing.T) {
 				assert.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				assert.Equal(t, authPath{path: c.expected, legacyFormat: c.legacyFormat}, res)
+				assert.Equal(t, authPath{
+					path:                             c.expected,
+					legacyFormat:                     c.legacyFormat,
+					automaticallySelectedLinuxPerUID: c.expectedLinuxPerUID,
+				}, res)
 				assert.Equal(t, c.expectedUserSpecified, userSpecified)
 			}
 		})
@@ -452,6 +460,170 @@ func TestGetAuthFailsOnBadInput(t *testing.T) {
 	}
 	_, err = getCredentialsWithHomeDir(nil, "index.docker.io", tmpHomeDir)
 	assert.ErrorContains(t, err, "unmarshaling JSON")
+}
+
+// forcePermissionDeniedOnRead makes path unreadable for authFileReader. Prefer a
+// real permission error via file mode; if that is ineffective (e.g. running as
+// root), fall back to a deterministic simulated read error for that path only.
+func forcePermissionDeniedOnRead(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Chmod(path, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	_, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrPermission) {
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Fatalf("expected permission error reading %q, got: %v", path, err)
+	}
+	orig := authFileReader
+	authFileReader = func(name string) ([]byte, error) {
+		if name == path {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+		}
+		return orig(name)
+	}
+	t.Cleanup(func() { authFileReader = orig })
+}
+
+func writeDockerConfigJSON(t *testing.T, dir, registry, username, password string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	configPath := filepath.Join(dir, "config.json")
+	encoded := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	contents := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, registry, encoded)
+	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
+	return configPath
+}
+
+func writeContainersAuthJSON(t *testing.T, path, registry, username, password string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	encoded := base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	contents := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, registry, encoded)
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+}
+
+// TestGetCredentialsUnreadableLinuxPerUIDAuthFile verifies that a permission
+// error reading the automatically selected Linux per-UID auth file does not
+// stop lookup of later credential files, while preserving other error behavior.
+func TestGetCredentialsUnreadableLinuxPerUIDAuthFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("automatically selected per-UID auth.json is Linux-specific")
+	}
+
+	const (
+		registry         = "example.com"
+		dockerConfigUser = "docker-config-user"
+		dockerConfigPass = "docker-config-pass"
+		earlierUser      = "earlier-user"
+		earlierPass      = "earlier-pass"
+	)
+
+	isolateCredentialLookupEnv := func(t *testing.T, homeDir string) {
+		t.Helper()
+		// Always use t.Setenv first so cleanup restores the original value, then
+		// unset when the test needs the variable absent (not merely empty).
+		t.Setenv("XDG_RUNTIME_DIR", "")
+		os.Unsetenv("XDG_RUNTIME_DIR")
+		t.Setenv("DOCKER_CONFIG", "")
+		os.Unsetenv("DOCKER_CONFIG")
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(homeDir, ".config"))
+	}
+
+	linuxPerUIDAuthPath := func(rootPrefix string) string {
+		return filepath.Join(rootPrefix, fmt.Sprintf(defaultPerUIDPathFormat, os.Getuid()))
+	}
+
+	t.Run("continues to docker config on permission error", func(t *testing.T) {
+		homeDir := t.TempDir()
+		rootPrefix := t.TempDir()
+		isolateCredentialLookupEnv(t, homeDir)
+
+		perUIDPath := linuxPerUIDAuthPath(rootPrefix)
+		writeContainersAuthJSON(t, perUIDPath, registry, "ignored-user", "ignored-pass")
+		forcePermissionDeniedOnRead(t, perUIDPath)
+
+		writeDockerConfigJSON(t, filepath.Join(homeDir, ".docker"), registry, dockerConfigUser, dockerConfigPass)
+
+		sys := &types.SystemContext{RootForImplicitAbsolutePaths: rootPrefix}
+		auth, err := getCredentialsWithHomeDir(sys, registry, homeDir)
+		require.NoError(t, err)
+		assert.Equal(t, types.DockerAuthConfig{Username: dockerConfigUser, Password: dockerConfigPass}, auth)
+	})
+
+	t.Run("preserves permission error when no later credentials match", func(t *testing.T) {
+		homeDir := t.TempDir()
+		rootPrefix := t.TempDir()
+		isolateCredentialLookupEnv(t, homeDir)
+
+		perUIDPath := linuxPerUIDAuthPath(rootPrefix)
+		writeContainersAuthJSON(t, perUIDPath, registry, "ignored-user", "ignored-pass")
+		forcePermissionDeniedOnRead(t, perUIDPath)
+
+		// Empty later files: no match for registry.
+		require.NoError(t, os.MkdirAll(filepath.Join(homeDir, ".docker"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".docker", "config.json"), []byte(`{"auths":{}}`), 0o600))
+
+		sys := &types.SystemContext{RootForImplicitAbsolutePaths: rootPrefix}
+		_, err := getCredentialsWithHomeDir(sys, registry, homeDir)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, fs.ErrPermission)
+		assert.ErrorContains(t, err, perUIDPath)
+	})
+
+	t.Run("explicitly selected unreadable file still errors", func(t *testing.T) {
+		homeDir := t.TempDir()
+		rootPrefix := t.TempDir()
+		isolateCredentialLookupEnv(t, homeDir)
+
+		perUIDPath := linuxPerUIDAuthPath(rootPrefix)
+		writeContainersAuthJSON(t, perUIDPath, registry, "ignored-user", "ignored-pass")
+		forcePermissionDeniedOnRead(t, perUIDPath)
+		writeDockerConfigJSON(t, filepath.Join(homeDir, ".docker"), registry, dockerConfigUser, dockerConfigPass)
+
+		// Same path as the automatic per-UID file, but explicitly selected.
+		sys := &types.SystemContext{
+			RootForImplicitAbsolutePaths: rootPrefix,
+			AuthFilePath:                 perUIDPath,
+		}
+		_, err := getCredentialsWithHomeDir(sys, registry, homeDir)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, fs.ErrPermission)
+		assert.ErrorContains(t, err, perUIDPath)
+	})
+
+	t.Run("malformed JSON in automatic per-UID file still errors", func(t *testing.T) {
+		homeDir := t.TempDir()
+		rootPrefix := t.TempDir()
+		isolateCredentialLookupEnv(t, homeDir)
+
+		perUIDPath := linuxPerUIDAuthPath(rootPrefix)
+		require.NoError(t, os.MkdirAll(filepath.Dir(perUIDPath), 0o700))
+		require.NoError(t, os.WriteFile(perUIDPath, []byte("not-json"), 0o600))
+		writeDockerConfigJSON(t, filepath.Join(homeDir, ".docker"), registry, dockerConfigUser, dockerConfigPass)
+
+		sys := &types.SystemContext{RootForImplicitAbsolutePaths: rootPrefix}
+		_, err := getCredentialsWithHomeDir(sys, registry, homeDir)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "unmarshaling JSON")
+	})
+
+	t.Run("readable earlier credentials still win", func(t *testing.T) {
+		homeDir := t.TempDir()
+		rootPrefix := t.TempDir()
+		isolateCredentialLookupEnv(t, homeDir)
+
+		perUIDPath := linuxPerUIDAuthPath(rootPrefix)
+		writeContainersAuthJSON(t, perUIDPath, registry, earlierUser, earlierPass)
+		writeDockerConfigJSON(t, filepath.Join(homeDir, ".docker"), registry, dockerConfigUser, dockerConfigPass)
+
+		sys := &types.SystemContext{RootForImplicitAbsolutePaths: rootPrefix}
+		auth, err := getCredentialsWithHomeDir(sys, registry, homeDir)
+		require.NoError(t, err)
+		assert.Equal(t, types.DockerAuthConfig{Username: earlierUser, Password: earlierPass}, auth)
+	})
 }
 
 // TestGetCredentialsInteroperability verifies that Docker-created config files can be consumed by GetCredentials.
