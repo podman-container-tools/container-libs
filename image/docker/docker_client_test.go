@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/distribution/registry/api/errcode"
+	v2 "github.com/docker/distribution/registry/api/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/image/v5/internal/useragent"
@@ -423,7 +425,11 @@ func TestGetBlobSize(t *testing.T) {
 func TestIsManifestUnknownError(t *testing.T) {
 	// Mostly a smoke test; we can add more registries here if they need special handling.
 
-	for _, c := range []struct{ name, response string }{
+	for _, c := range []struct {
+		name     string
+		response string
+		unknown  bool
+	}{
 		{
 			name: "docker.io when a tag in an _existing repo_ is not found",
 			response: "HTTP/1.1 404 Not Found\r\n" +
@@ -437,6 +443,7 @@ func TestIsManifestUnknownError(t *testing.T) {
 				"Strict-Transport-Security: max-age=31536000\r\n" +
 				"\r\n" +
 				"{\"errors\":[{\"code\":\"MANIFEST_UNKNOWN\",\"message\":\"manifest unknown\",\"detail\":{\"Tag\":\"this-does-not-exist\"}}]}\n",
+			unknown: true,
 		},
 		{
 			name: "registry.redhat.io/v2/this-does-not-exist/manifests/latest",
@@ -453,6 +460,7 @@ func TestIsManifestUnknownError(t *testing.T) {
 				"X-Hostname: crane-tbr06.cran-001.prod.iad2.dc.redhat.com\r\n" +
 				"\r\n" +
 				"{\"errors\": [{\"code\": \"404\", \"message\": \"Not Found\"}]}\r\n",
+			unknown: true,
 		},
 		{
 			name: "registry.redhat.io/v2/rhosp15-rhel8/openstack-cron/manifests/sha256-8df5e60c42668706ac108b59c559b9187fa2de7e4e262e2967e3e9da35d5a8d7.sig",
@@ -465,6 +473,7 @@ func TestIsManifestUnknownError(t *testing.T) {
 				"X-Docker-Size: -1\r\n" +
 				"\r\n" +
 				"Not found\r\n",
+			unknown: true,
 		},
 		{
 			name: "Harbor v2.10.2",
@@ -478,16 +487,51 @@ func TestIsManifestUnknownError(t *testing.T) {
 				"X-Request-Id: 1b151fb1-c943-4190-a9ce-5156ed5e3200\r\n" +
 				"\r\n" +
 				"{\"errors\":[{\"code\":\"NOT_FOUND\",\"message\":\"artifact test/alpine:sha256-443205b0cfcc78444321d56a2fe273f06e27b2c72b5058f8d7e975997d45b015.sig not found\"}]}\n",
+			unknown: true,
+		},
+		{
+			name: "quay.io when a tag was expired by a tag-expiration policy",
+			response: "HTTP/1.1 404 Not Found\r\n" +
+				"Date: Wed, 16 Dec 2026 13:03:45 GMT\r\n" +
+				"Content-Type: application/json\r\n" +
+				"Content-Length: 201\r\n" +
+				"Server: nginx\r\n" +
+				"Vary: Cookie\r\n" +
+				"X-Envoy-Upstream-Service-Time: 30\r\n" +
+				"X-Ratelimit-Limit: 2500000, 2500000;w=60\r\n" +
+				"X-Ratelimit-Remaining: 2499997\r\n" +
+				"X-Ratelimit-Reset: 15\r\n" +
+				"\r\n" +
+				"{\"errors\":[{\"code\":\"TAG_EXPIRED\",\"detail\":{},\"message\":\"Tag sha256-0005c3654f184a2d37d45c1e9d9ab9e036b810af02b02d689aef0949bcf73b4a.sig was deleted or has expired. To pull, revive via time machine\"}]}\n",
+			unknown: true,
+		},
+		{
+			name: "registry.redhat.io/v2/rhel8/redis-6/manifests/latest without credentials",
+			response: "HTTP/1.1 401 Unauthorized\r\n" +
+				"Content-Length: 99\r\n" +
+				"Content-Type: application/json\r\n" +
+				"Date: Wed, 16 Dec 2026 10:22:00 GMT\r\n" +
+				"Docker-Distribution-Api-Version: registry/2.0\r\n" +
+				"Registry-Proxy-Request-Id: 9b5299f6-096d-48c8-8dfb-501410c516ee\r\n" +
+				"WWW-Authenticate: Bearer realm=\"https://registry.redhat.io/auth/realms/rhcc/protocol/redhat-docker-v2/auth\",service=\"docker-registry\",scope=\"repository:rhel8/redis-6:pull\"\r\n" +
+				"\r\n" +
+				"{\"errors\":[{\"code\":\"UNAUTHORIZED\",\"message\":\"Access to the requested resource is not authorized\"}]}",
+			unknown: false,
 		},
 	} {
 		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader([]byte(c.response))), nil)
 		require.NoError(t, err, c.name)
 		defer resp.Body.Close()
-		err = fmt.Errorf("wrapped: %w", registryHTTPResponseToError(resp))
+		err = manifestResponseToError(resp)
 
 		res := isManifestUnknownError(err)
-		assert.True(t, res, "%s: %#v", c.name, err)
+		assert.Equal(t, c.unknown, res, "%s: %#v", c.name, err)
 	}
+
+	// The MANIFEST_UNKNOWN errcode is matched as well; registries are not guaranteed
+	// to report missing manifests with HTTP 404.
+	res := isManifestUnknownError(errcode.Error{Code: v2.ErrorCodeManifestUnknown, Message: "manifest unknown"})
+	assert.True(t, res)
 }
 
 func TestResolveRequestURLWithNamespaceProxy(t *testing.T) {
