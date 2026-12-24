@@ -713,6 +713,11 @@ type RemoveImagesOptions struct {
 	// on the file system holding the graph root. Only applies when no names are
 	// passed to RemoveImages.
 	MinFreeSpace int64
+	// DryRun reports what RemoveImages would untag/remove (and any errors)
+	// without changing storage or emitting image events.
+	// With Force, DryRun skips RemoveContainerFunc and assumes it would
+	// succeed.
+	DryRun bool
 }
 
 // RemoveImages removes images specified by names.  If no names are specified,
