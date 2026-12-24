@@ -800,7 +800,7 @@ func supportsOverlay(home string, rootIDPair idtools.IDPair) (supportsDType bool
 		}
 
 		if len(flags) < unix.Getpagesize() {
-			err := unix.Mount("overlay", mergedDir, "overlay", 0, flags)
+			err := mountCheckOverlay(mergedDir, 0, flags)
 			if err == nil {
 				if err = os.RemoveAll(mergedSubdir); err != nil {
 					logrus.StandardLogger().Logf(logLevel, "overlay: removing an item from the merged directory failed: %v", err)
@@ -816,7 +816,7 @@ func supportsOverlay(home string, rootIDPair idtools.IDPair) (supportsDType bool
 			flags = label.FormatMountLabel(flags, selinuxLabelTest)
 		}
 		if len(flags) < unix.Getpagesize() {
-			err := unix.Mount("overlay", mergedDir, "overlay", 0, flags)
+			err := mountCheckOverlay(mergedDir, 0, flags)
 			if err == nil {
 				logrus.StandardLogger().Logf(logLevel, "overlay: test mount with multiple lowers failed, but succeeded with a single lower")
 				return supportsDType, fmt.Errorf("kernel too old to provide multiple lowers feature for overlay: %w", graphdriver.ErrNotSupported)
