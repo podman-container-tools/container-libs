@@ -76,7 +76,14 @@ func (r *Runtime) Save(ctx context.Context, names []string, format, path string,
 // saveSingleImage saves the specified image name to the specified path.
 // Supported formats are "oci-archive", "oci-dir" and "docker-dir".
 func (r *Runtime) saveSingleImage(ctx context.Context, name, format, path string, options *SaveOptions) error {
-	image, imageName, err := r.LookupImage(name, nil)
+	// Look up the local image. If a specific platform is requested, use that
+	// to select a platform-specific image from a manifest list.
+	lookupOptions := &LookupImageOptions{
+		Architecture: options.Architecture,
+		OS:           options.OS,
+		Variant:      options.Variant,
+	}
+	image, imageName, err := r.LookupImage(name, lookupOptions)
 	if err != nil {
 		return err
 	}
@@ -156,8 +163,14 @@ func (r *Runtime) saveDockerArchive(ctx context.Context, names []string, path st
 	localImages := make(map[string]*localImage) // to assemble tags
 	visitedNames := make(map[string]bool)       // filters duplicate names
 	for _, name := range names {
-		// Look up local images.
-		image, imageName, err := r.LookupImage(name, nil)
+		// Look up local images. If a specific platform is requested, use that
+		// to select a platform-specific image from a manifest list.
+		lookupOptions := &LookupImageOptions{
+			Architecture: options.Architecture,
+			OS:           options.OS,
+			Variant:      options.Variant,
+		}
+		image, imageName, err := r.LookupImage(name, lookupOptions)
 		if err != nil {
 			return err
 		}
