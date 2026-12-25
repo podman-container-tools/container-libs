@@ -3,6 +3,7 @@
 package libimage
 
 import (
+	"archive/tar"
 	"context"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/transports"
+	"go.podman.io/storage"
 )
 
 func TestSave(t *testing.T) {
@@ -101,5 +104,119 @@ func TestSave(t *testing.T) {
 		}
 		_, err = runtime.ListImagesByNames(namesAndTags)
 		require.NoError(t, err, "%v", test)
+	}
+}
+
+func importTestImageWithPlatform(t *testing.T, runtime *Runtime, tag, osName, arch, variant, content string) string {
+	t.Helper()
+	tarPath := filepath.Join(t.TempDir(), "layer.tar")
+	f, err := os.Create(tarPath)
+	require.NoError(t, err)
+	tw := tar.NewWriter(f)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "marker", Mode: 0o644, Size: int64(len(content))}))
+	_, err = tw.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, f.Close())
+
+	id, err := runtime.Import(context.Background(), tarPath, &ImportOptions{
+		CopyOptions: CopyOptions{Variant: variant},
+		Tag:         tag,
+		OS:          osName,
+		Arch:        arch,
+	})
+	require.NoError(t, err)
+	img, _, err := runtime.LookupImage(id, nil)
+	require.NoError(t, err)
+	ref, err := img.StorageReference()
+	require.NoError(t, err)
+	return transports.ImageName(ref)
+}
+
+func TestSavePlatform(t *testing.T) {
+	runtime := testNewRuntime(t)
+	ctx := context.Background()
+
+	amd64Ref := importTestImageWithPlatform(t, runtime, "localhost/single-amd64:latest", "linux", "amd64", "", "amd64")
+	arm64Ref := importTestImageWithPlatform(t, runtime, "localhost/single-arm64:latest", "linux", "arm64", "", "arm64")
+	armV7Ref := importTestImageWithPlatform(t, runtime, "", "linux", "arm", "v7", "arm-v7")
+	armV6Ref := importTestImageWithPlatform(t, runtime, "", "linux", "arm", "v6", "arm-v6")
+	windowsRef := importTestImageWithPlatform(t, runtime, "", "windows", "amd64", "", "windows")
+	importTestImageWithPlatform(t, runtime, "localhost/other-arm64:latest", "linux", "arm64", "", "arm64-2")
+
+	list, err := runtime.CreateManifestList("localhost/mylist:latest")
+	require.NoError(t, err)
+	for _, ref := range []string{amd64Ref, arm64Ref, armV7Ref, armV6Ref, windowsRef} {
+		_, err = list.Add(ctx, ref, &ManifestListAddOptions{})
+		require.NoError(t, err)
+	}
+
+	assertLoadedPlatform := func(t *testing.T, archive, osName, arch, variant string) {
+		t.Helper()
+		verifyRuntime := testNewRuntime(t)
+		loaded, err := verifyRuntime.Load(ctx, archive, &LoadOptions{})
+		require.NoError(t, err)
+		require.Equal(t, []string{"localhost/mylist:latest"}, loaded)
+		img, _, err := verifyRuntime.LookupImage("localhost/mylist:latest", nil)
+		require.NoError(t, err)
+		info, err := img.inspectInfo(ctx)
+		require.NoError(t, err)
+		require.Equal(t, osName, info.Os)
+		require.Equal(t, arch, info.Architecture)
+		require.Equal(t, variant, info.Variant)
+	}
+
+	// Platform selection from a manifest list on both saveDockerArchive and saveSingleImage.
+	for _, tc := range []struct {
+		format, osName, arch, variant string
+	}{
+		{"docker-archive", "linux", "amd64", ""},
+		{"docker-archive", "linux", "arm64", ""},
+		{"docker-archive", "linux", "arm", "v7"},
+		{"docker-archive", "linux", "arm", "v6"},
+		{"docker-archive", "windows", "amd64", ""},
+		{"oci-archive", "linux", "arm", "v7"},
+		{"oci-archive", "windows", "amd64", ""},
+	} {
+		dest := filepath.Join(t.TempDir(), "archive.tar")
+		saveOpts := &SaveOptions{CopyOptions: CopyOptions{OS: tc.osName, Architecture: tc.arch, Variant: tc.variant}}
+		require.NoError(t, runtime.Save(ctx, []string{"localhost/mylist:latest"}, tc.format, dest, saveOpts), "%+v", tc)
+		assertLoadedPlatform(t, dest, tc.osName, tc.arch, tc.variant)
+	}
+
+	// Multi-image docker-archive honors platform selection for every image.
+	multiDest := filepath.Join(t.TempDir(), "multi.tar")
+	multiNames := []string{"localhost/mylist:latest", "localhost/other-arm64:latest"}
+	require.NoError(t, runtime.Save(ctx, multiNames, "docker-archive", multiDest, &SaveOptions{
+		CopyOptions: CopyOptions{OS: "linux", Architecture: "arm64"},
+	}))
+	verifyRuntime := testNewRuntime(t)
+	loaded, err := verifyRuntime.Load(ctx, multiDest, &LoadOptions{})
+	require.NoError(t, err)
+	require.ElementsMatch(t, multiNames, loaded)
+	for _, name := range multiNames {
+		img, _, err := verifyRuntime.LookupImage(name, nil)
+		require.NoError(t, err)
+		info, err := img.inspectInfo(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "arm64", info.Architecture)
+	}
+
+	// Mismatched platform fails with ErrImageUnknown for both manifest lists and single images.
+	for _, format := range []string{"docker-archive", "oci-archive"} {
+		err = runtime.Save(ctx, []string{"localhost/mylist:latest"}, format, filepath.Join(t.TempDir(), "list.tar"), &SaveOptions{
+			CopyOptions: CopyOptions{OS: "linux", Architecture: "s390x"},
+		})
+		require.ErrorIs(t, err, storage.ErrImageUnknown)
+
+		err = runtime.Save(ctx, []string{"localhost/single-arm64:latest"}, format, filepath.Join(t.TempDir(), "single.tar"), &SaveOptions{
+			CopyOptions: CopyOptions{OS: "linux", Architecture: "amd64"},
+		})
+		require.ErrorIs(t, err, storage.ErrImageUnknown)
+	}
+
+	// Saving single-platform images with no platform set remains unaffected on any host arch.
+	for _, name := range []string{"localhost/single-amd64:latest", "localhost/single-arm64:latest"} {
+		require.NoError(t, runtime.Save(ctx, []string{name}, "docker-archive", filepath.Join(t.TempDir(), "default.tar"), &SaveOptions{}))
 	}
 }
