@@ -99,6 +99,12 @@ func (n *netavarkNetwork) execNetavark(args []string, needPlugin bool, stdin, re
 	if n.firewallDriver != "" {
 		env = append(env, "NETAVARK_FW="+n.firewallDriver)
 	}
+	if n.rootlessNetns != nil {
+		if err := n.rootlessNetns.RenewResolvConfMount(); err != nil {
+			// not fatal, aardvark-dns can still resolve container names
+			logrus.Errorf("Failed to renew the resolv.conf mount for aardvark-dns: %v", err)
+		}
+	}
 	return n.execBinary(n.netavarkBinary, append(n.getCommonNetavarkOptions(needPlugin), args...), stdin, result, env)
 }
 

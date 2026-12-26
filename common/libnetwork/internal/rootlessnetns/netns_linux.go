@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,6 +20,7 @@ import (
 	"go.podman.io/common/libnetwork/pasta"
 	"go.podman.io/common/libnetwork/resolvconf"
 	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/libnetwork/util"
 	"go.podman.io/common/pkg/config"
 	"go.podman.io/common/pkg/netns"
 	"go.podman.io/common/pkg/systemd"
@@ -43,6 +46,10 @@ const (
 	// pesto to communicate with the running pasta instance. Pasta is started
 	// with "-c <socketPath>" to enable this control channel.
 	pestoSocketFile = "pasta.sock"
+
+	// aardvarkPidFile is the pid file written by aardvark-dns, relative to the
+	// rootless netns dir. Netavark passes "<network run dir>/aardvark-dns" as config dir.
+	aardvarkPidFile = "../aardvark-dns/aardvark.pid"
 
 	tmpfs          = "tmpfs"
 	none           = "none"
@@ -239,28 +246,35 @@ func (n *Netns) setupPasta(nsPath string) error {
 		}
 	}
 
-	if err := resolvconf.New(&resolvconf.Params{
-		Path: n.getPath(resolvConfName),
-		// fake the netns since we want to filter localhost
-		Namespaces: []specs.LinuxNamespace{
-			{Type: specs.NetworkNamespace},
-		},
-		IPv6Enabled:     res.IPv6,
-		KeepHostServers: true,
-		Nameservers:     res.DNSForwardIPs,
-	}); err != nil {
-		return wrapError("create resolv.conf", err)
-	}
-
 	n.info = &types.RootlessNetnsInfo{
 		IPAddresses:   res.IPAddresses,
 		DnsForwardIps: res.DNSForwardIPs,
 		MapGuestIps:   res.MapGuestAddrIPs,
 	}
+	if err := n.writeResolvConf(n.getPath(resolvConfName)); err != nil {
+		return err
+	}
 	if err := n.serializeInfo(); err != nil {
 		return wrapError("serialize info", err)
 	}
 
+	return nil
+}
+
+// writeResolvConf writes the resolv.conf used in the netns to path, n.info must be set.
+func (n *Netns) writeResolvConf(path string) error {
+	if err := resolvconf.New(&resolvconf.Params{
+		Path: path,
+		// fake the netns since we want to filter local nameservers
+		Namespaces: []specs.LinuxNamespace{
+			{Type: specs.NetworkNamespace},
+		},
+		IPv6Enabled:     slices.ContainsFunc(n.info.IPAddresses, util.IsIPv6),
+		KeepHostServers: true,
+		Nameservers:     n.info.DnsForwardIps,
+	}); err != nil {
+		return wrapError("create resolv.conf", err)
+	}
 	return nil
 }
 
@@ -477,6 +491,145 @@ func (n *Netns) setupMounts() error {
 		return err
 	}
 	return nil
+}
+
+// RenewResolvConfMount mounts a new resolv.conf for the running aardvark-dns if
+// its mount is gone and the host file has no nameserver that works there. The kernel
+// drops the mount when /etc/resolv.conf is replaced on the host, and aardvark-dns
+// stays in the mount namespace it was started in.
+// Call it before netavark, which makes aardvark-dns read the file again.
+func (n *Netns) RenewResolvConfMount() error {
+	errChan := make(chan error)
+	// The caller may run in the mount namespace from setupMounts(). A new goroutine
+	// never runs on that locked thread, so it reads the resolv.conf of the host.
+	go func() {
+		errChan <- n.renewResolvConfMount()
+	}()
+	return <-errChan
+}
+
+func (n *Netns) renewResolvConfMount() error {
+	pid, err := readPidFile(n.getPath(aardvarkPidFile))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// aardvark-dns is not running
+			return nil
+		}
+		return wrapError("read aardvark-dns pid", err)
+	}
+
+	// The pid file can be stale and the pid reused, do not touch the mounts of
+	// a process that is not in our netns. Errors here mean one of them is gone.
+	ourNetns, ourErr := os.Stat(n.getPath(rootlessNetnsDir))
+	pidNetns, pidErr := os.Stat(fmt.Sprintf("/proc/%d/ns/net", pid))
+	if ourErr != nil || pidErr != nil || !os.SameFile(ourNetns, pidNetns) {
+		return nil
+	}
+
+	mntns, err := os.Open(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err != nil {
+		return wrapError("open aardvark-dns mount namespace", err)
+	}
+	defer mntns.Close()
+
+	if err := n.deserializeInfo(); err != nil {
+		return wrapError("deserialize info", err)
+	}
+	if n.info == nil {
+		// netns created by an old version
+		return nil
+	}
+
+	// The host file can have a nameserver that works in the netns, then keep using it:
+	// Before version 2026_12_04 pasta only forwards to the nameserver from when it was
+	// started and that one can be gone.
+	resolvConf := n.getPath(resolvConfName)
+	usable := false
+	err = runInMountNS(mntns, func() error {
+		seen, err := os.Stat(resolvconf.DefaultResolvConf)
+		if err != nil {
+			return err
+		}
+		if ours, err := os.Stat(resolvConf); err == nil && os.SameFile(ours, seen) {
+			usable = true
+			return nil
+		}
+		usable, err = hasUsableNameserver(resolvconf.DefaultResolvConf, n.info.IPAddresses)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// nothing to mount on
+			return nil
+		}
+		return wrapError("check resolv.conf of aardvark-dns", err)
+	}
+	if usable {
+		return nil
+	}
+
+	logrus.Debug("The resolv.conf mount for aardvark-dns is gone, mounting it again")
+	// The nameservers of the host can be different now. Write them to a new file so
+	// that no process with the old one mounted can read a partial file.
+	newResolvConf := resolvConf + ".new"
+	if err := n.writeResolvConf(newResolvConf); err != nil {
+		return err
+	}
+	err = runInMountNS(mntns, func() error {
+		return unix.Mount(newResolvConf, resolvconf.DefaultResolvConf, none, unix.MS_BIND, "")
+	})
+	if err != nil {
+		return wrapError(fmt.Sprintf("mount resolv.conf to %q", resolvconf.DefaultResolvConf), err)
+	}
+	// Only after the mount, aardvark-dns reads /etc/resolv.conf again when the old file is removed.
+	if err := os.Rename(newResolvConf, resolvConf); err != nil {
+		return wrapError("replace resolv.conf", err)
+	}
+	return nil
+}
+
+// hasUsableNameserver returns true if the resolv.conf has a nameserver that can be
+// reached from a netns with the given addresses. Loopback addresses can not and
+// neither can the ones pasta copied from the host, both are local in the netns.
+func hasUsableNameserver(path string, netnsIPs []net.IP) (bool, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(content)) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		ip := net.ParseIP(fields[1])
+		if ip == nil || ip.IsLoopback() || slices.ContainsFunc(netnsIPs, ip.Equal) {
+			continue
+		}
+		if util.IsIPv4(ip) || slices.ContainsFunc(netnsIPs, util.IsIPv6) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// runInMountNS runs the function on a new thread in the given mount namespace.
+func runInMountNS(mntns *os.File, toRun func() error) error {
+	errChan := make(chan error)
+	go func() {
+		// Never unlocked, the runtime must scrap the thread as it stays in the other namespace.
+		runtime.LockOSThread()
+		errChan <- func() error {
+			// setns() fails while the thread shares its root and working directory.
+			if err := unix.Unshare(unix.CLONE_FS); err != nil {
+				return fmt.Errorf("unshare filesystem attributes: %w", err)
+			}
+			if err := unix.Setns(int(mntns.Fd()), unix.CLONE_NEWNS); err != nil {
+				return fmt.Errorf("join mount namespace: %w", err)
+			}
+			return toRun()
+		}()
+	}()
+	return <-errChan
 }
 
 func (n *Netns) runInner(toRun func() error, cleanup bool) (err error) {
