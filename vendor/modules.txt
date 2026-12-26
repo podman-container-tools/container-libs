@@ -6,7 +6,9 @@ cyphar.com/go-pathrs/internal/fdutils
 cyphar.com/go-pathrs/internal/libpathrs
 cyphar.com/go-pathrs/procfs
 # dario.cat/mergo v1.0.2
-## explicit; go 1.13
+## explicit; go 1.18
+# dario.cat/mergo v1.1.0
+## explicit; go 1.18
 dario.cat/mergo
 # github.com/BurntSushi/toml v1.6.0
 ## explicit; go 1.18
