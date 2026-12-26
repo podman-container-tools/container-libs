@@ -28,6 +28,10 @@ func (n *Netns) Run(lock *lockfile.LockFile, toRun func() error) error {
 	return ErrNotSupported
 }
 
+func (n *Netns) RenewResolvConfMount() error {
+	return ErrNotSupported
+}
+
 func (n *Netns) Info() *types.RootlessNetnsInfo {
 	return &types.RootlessNetnsInfo{}
 }
