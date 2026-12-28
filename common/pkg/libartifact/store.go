@@ -604,8 +604,9 @@ func (as *ArtifactStore) Add(ctx context.Context, dest ArtifactReference, artifa
 	}
 	defer imageDest.Close()
 
-	// Unlock around the actual pull of the blobs.
-	// This is ugly as hell, but should be safe.
+	// Unlock around the actual pull of the blobs, so that a large one does not
+	// block everything else. Whatever was read from the store before this point
+	// may be out of date once the lock is taken again.
 	locked = false
 	as.lock.Unlock()
 
@@ -669,16 +670,39 @@ func (as *ArtifactStore) Add(ctx context.Context, dest ArtifactReference, artifa
 	as.lock.Lock()
 	locked = true
 
+	// Others may have changed the store while the lock was released.
+	if !options.Append && !options.Replace {
+		if _, err := as.lookupArtifactLocked(ctx, dest.ToArtifactStoreReference()); err == nil {
+			return nil, fmt.Errorf("%s: %w", dest.String(), libartTypes.ErrArtifactAlreadyExists)
+		}
+	}
+	// Blobs are shared by content: removing another artifact can delete one we
+	// are about to refer to.
+	for _, layer := range artifactManifest.Layers {
+		blobPath := filepath.Join(as.storePath, specV1.ImageBlobsDir, layer.Digest.Algorithm().String(), layer.Digest.Encoded())
+		if _, err := os.Stat(blobPath); err != nil {
+			return nil, fmt.Errorf("blob %s was removed while the artifact was being added, try again: %w", layer.Digest, err)
+		}
+	}
+	// An image destination keeps the index.json it read when it was created and
+	// writes it back on commit, which would undo every change made since. Commit
+	// through a new one, created under this lock.
+	commitDest, err := ir.NewImageDestination(ctx, as.SystemContext)
+	if err != nil {
+		return nil, err
+	}
+	defer commitDest.Close()
+
 	rawData, err := json.Marshal(artifactManifest)
 	if err != nil {
 		return nil, err
 	}
-	if err := imageDest.PutManifest(ctx, rawData, nil); err != nil {
+	if err := commitDest.PutManifest(ctx, rawData, nil); err != nil {
 		return nil, err
 	}
 
 	unparsed := newUnparsedArtifactImage(ir, artifactManifest)
-	if err := imageDest.Commit(ctx, unparsed); err != nil {
+	if err := commitDest.Commit(ctx, unparsed); err != nil {
 		return nil, err
 	}
 
