@@ -15,7 +15,7 @@ import (
 
 // ValidateVolumeOpts validates a volume's options.
 func ValidateVolumeOpts(options []string) ([]string, error) {
-	var foundRootPropagation, foundRWRO, foundLabelChange, bindType, foundExec, foundDev, foundSuid, foundChown, foundUpperDir, foundWorkDir, foundCopy, foundCopySymlink int
+	var foundRootPropagation, foundRWRO, foundLabelChange, bindType, foundExec, foundDev, foundSuid, foundChown, foundUpperDir, foundWorkDir, foundCopy, foundCopySymlink, foundSrcNoFollow, foundDestNoFollow int
 	finalOpts := make([]string, 0, len(options))
 	for _, opt := range options {
 		// support advanced options like upperdir=/path, workdir=/path
@@ -103,6 +103,16 @@ func ValidateVolumeOpts(options []string) ([]string, error) {
 			// nocreate is a podman specific flag that is used to prevent the
 			// automatic creation of a volume if it does not exist
 			// it will be parsed later
+		case "src-nofollow":
+			foundSrcNoFollow++
+			if foundSrcNoFollow > 1 {
+				return nil, fmt.Errorf("invalid options %q, can only specify 1 'src-nofollow' option", strings.Join(options, ", "))
+			}
+		case "dest-nofollow":
+			foundDestNoFollow++
+			if foundDestNoFollow > 1 {
+				return nil, fmt.Errorf("invalid options %q, can only specify 1 'dest-nofollow' option", strings.Join(options, ", "))
+			}
 		default:
 			return nil, fmt.Errorf("invalid option type %q", opt)
 		}
