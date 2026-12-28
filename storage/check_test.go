@@ -2,6 +2,7 @@ package storage
 
 import (
 	"archive/tar"
+	"fmt"
 	"os"
 	"testing"
 
@@ -122,6 +123,80 @@ func TestCheckDetectWriteable(t *testing.T) {
 	assert.False(t, done, "unexpected error from readAllImageStores")
 	assert.NoError(t, err, "unexpected error from readAllImageStores")
 	assert.True(t, sawRWimages, "unexpected error detecting which image store is writeable")
+}
+
+func TestCheckDirectoryOpaqueWhiteoutWithContentInSameLayer(t *testing.T) {
+	vectors := []struct {
+		description string
+		layers      [][]*tar.Header
+		expected    []string
+	}{
+		{
+			description: "opaque whiteout sorts after a subdirectory of the same layer",
+			layers: [][]*tar.Header{
+				{
+					{Name: "d", Typeflag: tar.TypeDir, Mode: 0o755},
+					{Name: "d/old", Typeflag: tar.TypeReg, Mode: 0o644},
+				},
+				{
+					{Name: "d", Typeflag: tar.TypeDir, Mode: 0o755},
+					{Name: "d/.a", Typeflag: tar.TypeDir, Mode: 0o755},
+					{Name: "d/.a/f1", Typeflag: tar.TypeReg, Mode: 0o644},
+					{Name: "d/.a/f2", Typeflag: tar.TypeReg, Mode: 0o644},
+					{Name: "d/" + archive.WhiteoutOpaqueDir, Typeflag: tar.TypeReg, Mode: 0o644},
+				},
+			},
+			expected: []string{"d/", "d/.a/", "d/.a/f1", "d/.a/f2"},
+		},
+		{
+			description: "opaque whiteout next to an unrelated directory",
+			layers: [][]*tar.Header{
+				{
+					{Name: "d", Typeflag: tar.TypeDir, Mode: 0o755},
+					{Name: "d/old", Typeflag: tar.TypeDir, Mode: 0o755},
+					{Name: "d/old/f", Typeflag: tar.TypeReg, Mode: 0o644},
+					{Name: "d/f", Typeflag: tar.TypeReg, Mode: 0o644},
+				},
+				func() []*tar.Header {
+					hdrs := []*tar.Header{{Name: "c", Typeflag: tar.TypeDir, Mode: 0o755}}
+					for i := 1; i <= 9; i++ {
+						hdrs = append(hdrs, &tar.Header{Name: fmt.Sprintf("c/%d", i), Typeflag: tar.TypeReg, Mode: 0o644})
+					}
+					hdrs = append(hdrs,
+						&tar.Header{Name: "d", Typeflag: tar.TypeDir, Mode: 0o755},
+						&tar.Header{Name: "d/" + archive.WhiteoutOpaqueDir, Typeflag: tar.TypeReg, Mode: 0o644},
+						&tar.Header{Name: "d/.a", Typeflag: tar.TypeDir, Mode: 0o755},
+					)
+					for i := 1; i <= 30; i++ {
+						hdrs = append(hdrs, &tar.Header{Name: fmt.Sprintf("d/.a/f%d", i), Typeflag: tar.TypeReg, Mode: 0o644})
+					}
+					return hdrs
+				}(),
+			},
+			expected: func() []string {
+				names := []string{"c/", "d/", "d/.a/"}
+				for i := 1; i <= 9; i++ {
+					names = append(names, fmt.Sprintf("c/%d", i))
+				}
+				for i := 1; i <= 30; i++ {
+					names = append(names, fmt.Sprintf("d/.a/f%d", i))
+				}
+				return names
+			}(),
+		},
+	}
+	for i := range vectors {
+		t.Run(vectors[i].description, func(t *testing.T) {
+			cd := newCheckDirectoryDefaults()
+			for _, layer := range vectors[i].layers {
+				cd.headers(layer)
+			}
+			assert.ElementsMatch(t, vectors[i].expected, cd.names())
+			d := cd.directory["d"]
+			require.NotNil(t, d)
+			assert.Equal(t, os.FileMode(0o755), d.mode)
+		})
+	}
 }
 
 func TestImplicitDirectorySize(t *testing.T) {
