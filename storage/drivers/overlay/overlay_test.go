@@ -39,6 +39,45 @@ func skipIfNaive(t *testing.T) {
 	}
 }
 
+func TestRemoveImageStoreLink(t *testing.T) {
+	home, images := t.TempDir(), t.TempDir()
+	d, err := Init(home, graphdriver.Options{RunRoot: t.TempDir(), ImageStore: images})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.Cleanup()) })
+
+	link := func(root, id string) string {
+		t.Helper()
+		lid, err := os.ReadFile(filepath.Join(root, id, "link"))
+		require.NoError(t, err)
+		p := filepath.Join(root, linkDir, string(lid))
+		_, err = os.Readlink(p)
+		require.NoError(t, err)
+		return p
+	}
+	require.NoError(t, d.CreateReadWrite("private", "", nil))
+	private := link(home, "private")
+	for _, id := range []string{"direct", "deferred"} {
+		require.NoError(t, d.Create(id, "", nil))
+		p := link(filepath.Join(images, driverName), id)
+		if id == "direct" {
+			require.NoError(t, d.Remove(id))
+		} else {
+			cleanup, err := d.DeferredRemove(id)
+			require.NoError(t, err)
+			require.NoError(t, cleanup())
+		}
+		// Stat would also report a dangling symlink as absent.
+		_, err = os.Lstat(p)
+		assert.ErrorIs(t, err, os.ErrNotExist, id)
+	}
+	require.FileExists(t, filepath.Join(home, "private", "link"))
+	_, err = os.Readlink(private)
+	require.NoError(t, err)
+	require.NoError(t, d.Remove("private"))
+	_, err = os.Lstat(private)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 // Ensure that a layer created with force_mask will keep the root directory mode
 // with user.containers.override_stat. This preserved mode should also be
 // inherited by the upper layer, whether force_mask is set or not.

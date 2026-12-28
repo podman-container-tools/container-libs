@@ -1405,7 +1405,11 @@ func (d *Driver) removeCommon(id string, cleanup func(string) error) error {
 	dir := d.dir(id)
 	lid, err := os.ReadFile(path.Join(dir, "link"))
 	if err == nil {
-		linkPath := path.Join(d.home, linkDir, string(lid))
+		home := d.home
+		if d.imageStore != "" && dir == path.Join(d.imageStore, d.name, id) {
+			home = d.homeDirForImageStore()
+		}
+		linkPath := path.Join(home, linkDir, string(lid))
 		if err := cleanup(linkPath); err != nil {
 			logrus.Warnf("Failed to remove link: %v", err)
 		}
