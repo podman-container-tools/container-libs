@@ -363,10 +363,11 @@ Options are:
   `private` Create private PID Namespace for the container.
   `host`    Share host PID Namespace with the container.
 
-**pids_limit**=1024
+**pids_limit**=2048
 
 Maximum number of processes allowed in a container. 0 indicates that no limit
-is imposed.
+is imposed. For rootless containers using a cgroup manager other than systemd,
+the default is 0.
 
 **prepare_volume_on_create**=false
 
